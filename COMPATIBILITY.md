@@ -49,7 +49,6 @@ Command namespace:
 - The commands are `init`, `verify` and `new`. A first argument starting with a lowercase letter and containing only lowercase letters and dashes that is not one of them is refused with exit 2 and `unknown command X; to check a path named X, write ./X`. Those words are reserved so a new command is a minor release; `review` is reserved and has no implementation. Paths with a `.` or `/` and positional arguments after flags are interpreted as paths; flags and their values still follow the [usage rules](README.md#usage).
 - `--base` with `--changed-lines` is refused with exit 2. `--version` with any other argument is refused with exit 2.
 - Both long-flag spellings documented in [Usage](README.md#usage) are Stable.
-- The contents of the files `june init` writes are not Stable; that `june init` and `--ci` exist and create-only are.
 
 ## Environment variables (Stable)
 
@@ -68,7 +67,7 @@ The install script reads `JUNE_VERSION`, `JUNE_INSTALL_DIR`, `JUNE_OS`, `JUNE_AR
 - `.june/rules/*.yml` or `*.yaml`: one ast-grep rule per file directly in the directory, `language: python`. The filename need not match the rule id. `--rules DIR` replaces the directory and may repeat.
 - `.june/rules/rule-tests/<id>-test.yml`: one YAML document with the rule's exact `id` and non-empty `valid` and `invalid` lists of source snippets. Examples are checked before any verdict; see [Writing rules](docs/writing-rules.md#anatomy-of-a-rule).
 - `.june/rules/utils/*.yml` or `*.yaml`: shared utility rules, used with `matches`.
-- `.june/config.yml`: optional `rules`, `base` and `exclude` defaults, resolved from the repository root, following the [config file](README.md#config-file) and the [exclusion contract](README.md#excluding-paths). Unknown keys are refused. For `june init` usage and the starter layout, see [Setting up](README.md#setting-up); its stability guarantees are under [Flags and commands](#flags-and-commands-stable). Positional paths (`june [paths]`) narrow a check to files and directories relative to the working directory, spelled as the repository spells them.
+- `.june/config.yml`: optional `rules`, `base` and `exclude` defaults, resolved from the repository root, following the [config file](README.md#config-file) and the [exclusion contract](README.md#excluding-paths). Unknown keys are refused. `june init [--ci github|gitlab]` writes the starter layout and one CI snippet, create-only; see [Setting up](README.md#setting-up). Positional paths (`june [paths]`) narrow a check to files and directories relative to the working directory, spelled as the repository spells them.
 
 The supported rule keys (`usedKeys`) and example fields (`exampleDoc`) are defined in [internal/rules/rules.go](internal/rules/rules.go). Their names and meanings are stable. Rule keys june does not use are refused by name; support for additional keys can be added in a minor release. With the same ast-grep version, a rule set that verifies keeps verifying within a major version.
 
