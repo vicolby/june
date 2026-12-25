@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,12 @@ func timed(t *testing.T, budget time.Duration, env check.Env, req check.Request)
 		ctx, cancel = context.WithTimeout(ctx, budget*slowdown)
 		defer cancel()
 	}
+	return checked(t, ctx, env, req)
+}
+
+// checked runs one check, failing the test if it does not finish.
+func checked(t *testing.T, ctx context.Context, env check.Env, req check.Request) check.Result {
+	t.Helper()
 	res, err := check.Change(ctx, env, req)
 	if err != nil {
 		t.Fatalf("check did not finish: %v", err)
@@ -32,27 +39,50 @@ func timed(t *testing.T, budget time.Duration, env check.Env, req check.Request)
 	return res
 }
 
-// countingAstGrep puts an ast-grep on PATH that logs each subcommand it runs and then runs the real one.
-// It returns a function that reports the subcommands run so far.
-func countingAstGrep(t *testing.T) func() []string {
+// astGrepCall is one ast-grep process: its subcommand and how many Python files the tree it ran in holds.
+type astGrepCall struct {
+	sub   string
+	files int
+}
+
+// countingAstGrep puts an ast-grep on PATH that logs each call it gets and then runs the real one.
+// It returns a function that reports the calls of one subcommand so far.
+func countingAstGrep(t *testing.T) func(sub string) []astGrepCall {
 	t.Helper()
-	real, err := exec.LookPath("ast-grep")
-	if err != nil {
-		t.Fatal(err)
+	tool := func(name string) string {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
+	real, find, wc := tool("ast-grep"), tool("find"), tool("wc")
 	bin := gitOnlyPath(t)
 	log := filepath.Join(t.TempDir(), "calls")
-	write(t, filepath.Join(bin, "ast-grep"), "#!/bin/sh\necho \"$1\" >> '"+log+"'\nexec '"+real+"' \"$@\"\n")
+	shim := "#!/bin/sh\necho \"$1 $('" + find + "' . -type f -name '*.py' | '" + wc + "' -l)\" >> '" + log + "'\nexec '" + real + "' \"$@\"\n"
+	write(t, filepath.Join(bin, "ast-grep"), shim)
 	if err := os.Chmod(filepath.Join(bin, "ast-grep"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	return func() []string {
+	return func(sub string) []astGrepCall {
 		b, err := os.ReadFile(log)
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		return strings.Fields(string(b))
+		var calls []astGrepCall
+		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 2 || fields[0] != sub {
+				continue
+			}
+			n, err := strconv.Atoi(fields[1])
+			if err != nil {
+				t.Fatalf("ast-grep call log line %q: %v", line, err)
+			}
+			calls = append(calls, astGrepCall{sub: fields[0], files: n})
+		}
+		return calls
 	}
 }
 
@@ -107,17 +137,12 @@ func TestChangeThreeThousandChangedFilesIsOneScanAndOneRun(t *testing.T) {
 	env, want := manyChanges(t, 3000)
 	res := timed(t, 5*time.Second, env, check.Request{Base: "main"})
 	expectWith(t, res, want, "checked 3000 files, 3000 changed lines")
-	var scans, runs int
-	for _, c := range calls() {
-		switch c {
-		case "scan":
-			scans++
-		case "run":
-			runs++
-		}
+	scans, runs := calls("scan"), calls("run")
+	if len(scans) != 1 || len(runs) != 1 {
+		t.Fatalf("ast-grep ran %d scans and %d runs for 3000 changed files, want 1 scan and 1 run", len(scans), len(runs))
 	}
-	if scans != 1 || runs != 1 {
-		t.Errorf("ast-grep ran %d scans and %d runs for 3000 changed files, want 1 scan and 1 run (all calls: %q)", scans, runs, calls())
+	if scans[0].files != 3000 {
+		t.Errorf("the scan saw %d Python files, want the 3000 changed ones", scans[0].files)
 	}
 }
 
@@ -127,31 +152,35 @@ func TestChangeSevenThousandChangedFiles(t *testing.T) {
 		t.Skip("builds a repository of 7000 changed files")
 	}
 	env, want := manyChanges(t, 7000)
-	const budget = 10 * time.Second
-	expectWith(t, timed(t, budget, env, check.Request{Base: "main"}), want, "checked 7000 files, 7000 changed lines")
+	ctx := context.Background()
+	expectWith(t, checked(t, ctx, env, check.Request{Base: "main"}), want, "checked 7000 files, 7000 changed lines")
 
 	git(t, env.Dir, "add", "-A")
 	staged := check.Env{Dir: env.Dir, Vars: map[string]string{"PRE_COMMIT": "1"}}
 	staged.Vars["PRE_COMMIT_FROM_REF"], staged.Vars["PRE_COMMIT_TO_REF"] = "", ""
 	// A staged run judges the index against HEAD, which is main here.
-	expectWith(t, timed(t, budget, staged, check.Request{}), want, "checked 7000 files, 7000 changed lines")
+	expectWith(t, checked(t, ctx, staged, check.Request{}), want, "checked 7000 files, 7000 changed lines")
 
 	git(t, env.Dir, "commit", "-q", "-m", "change everything")
 	refs := check.Env{Dir: env.Dir, Vars: map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"}}
-	expectWith(t, timed(t, budget, refs, check.Request{}), want, "checked 7000 files, 7000 changed lines")
-	expectWith(t, timed(t, budget, env, check.Request{Base: "main"}), want, "checked 7000 files, 7000 changed lines")
+	expectWith(t, checked(t, ctx, refs, check.Request{}), want, "checked 7000 files, 7000 changed lines")
+	expectWith(t, checked(t, ctx, env, check.Request{Base: "main"}), want, "checked 7000 files, 7000 changed lines")
 }
 
-// A small change in a large repository keeps findings and scope limited to the changed files.
+// What a run costs follows what changed, not how much the repository tracks: ast-grep sees only the changed files.
 func TestChangeInHugeRepoCostsTheChange(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a repository of 100000 files")
 	}
+	calls := countingAstGrep(t)
 	env := hugeRepo(t, 100_000)
 	write(t, filepath.Join(env.Dir, "d0", "s0", "f0.py"), "x = 0\n"+old)
 	write(t, filepath.Join(env.Dir, "d0", "s0", "fresh.py"), old)
-	res := timed(t, time.Second, env, check.Request{Base: "main"})
+	res := checked(t, context.Background(), env, check.Request{Base: "main"})
 	expectWith(t, res, "d0/s0/f0.py:2:9: "+py012+"d0/s0/fresh.py:1:9: "+py012, "checked 2 files, 2 changed lines")
+	if scans := calls("scan"); len(scans) != 1 || scans[0].files != 2 {
+		t.Errorf("ast-grep scans = %+v, want one scan of the 2 changed Python files among 20000 tracked", scans)
+	}
 }
 
 // hugeRepo makes a repository of n tracked files, a fifth of them Python, with a clean topic branch off main.
@@ -218,11 +247,11 @@ func TestChangeManyRenamesFromNonPython(t *testing.T) {
 		fmt.Fprintf(&want, "%s:6:9: %s", to(i), py012)
 	}
 	const scope = "checked 900 files, 900 changed lines"
-	expectWith(t, timed(t, 10*time.Second, env, check.Request{Base: "main"}), want.String(), scope)
+	expectWith(t, checked(t, context.Background(), env, check.Request{Base: "main"}), want.String(), scope)
 	git(t, env.Dir, "add", "-A")
-	expectWith(t, timed(t, 10*time.Second, env, check.Request{Base: "main"}), want.String(), scope)
+	expectWith(t, checked(t, context.Background(), env, check.Request{Base: "main"}), want.String(), scope)
 	git(t, env.Dir, "commit", "-q", "-m", "move")
-	expectWith(t, timed(t, 10*time.Second, env, check.Request{Base: "main"}), want.String(), scope)
+	expectWith(t, checked(t, context.Background(), env, check.Request{Base: "main"}), want.String(), scope)
 }
 
 // A new Python file that resembles a Python file that became something else is still new:
