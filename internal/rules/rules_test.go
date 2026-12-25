@@ -409,8 +409,8 @@ func TestLoadQuotesEachExampleWhenAnotherRulePasses(t *testing.T) {
 	}
 }
 
-func TestLoadExecutesSeverityOffRules(t *testing.T) {
-	const draft = "id: DRAFT\nlanguage: python\nseverity: off\nmessage: 'Fix: use a tuple'\nrule:\n  kind: list\n"
+func TestLoadExecutesWarningRuleExamples(t *testing.T) {
+	const draft = "id: DRAFT\nlanguage: python\nseverity: warning\nmessage: 'Fix: use a tuple'\nrule:\n  kind: list\n"
 	const py = "id: PY012\nlanguage: python\nseverity: error\nmessage: 'Fix: use a tuple'\nrule:\n  kind: list\n"
 	const pyExamples = "id: PY012\nvalid:\n  - \"x = (1,)\"\ninvalid:\n  - \"x = [1]\"\n"
 	goodDraft := "id: DRAFT\nvalid:\n  - \"x = (1,)\"\ninvalid:\n  - \"x = [1]\"\n"
@@ -1135,7 +1135,7 @@ func TestLoadRuleValidatesUnselectedDefinitions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			selected := writeRuleSet(t, listRuleFiles("LST01", ""))
 			files := listRuleFiles("LST02", tt.extra)
-			files["LST02.yml"] = "id: LST02\nlanguage: python\nmessage: no lists\nrule:\n  " + tt.matcher + "\n" + tt.extra
+			files["LST02.yml"] = "id: LST02\nlanguage: python\nseverity: error\nmessage: no lists\nrule:\n  " + tt.matcher + "\n" + tt.extra
 			if tt.utility != "" {
 				files["utils/shared.yml"] = tt.utility
 			}
@@ -1362,5 +1362,71 @@ func TestScaffoldRefusesUnusableIDs(t *testing.T) {
 	write(t, file, "")
 	if _, fault := rules.Scaffold(file, "MY001"); fault == nil || !strings.Contains(fault.Cause, "is a file") {
 		t.Errorf("fault = %+v, want one saying the path is a file", fault)
+	}
+}
+
+func TestLoadResolvesSeverityAliases(t *testing.T) {
+	const examples = "id: SEV02\nvalid:\n  - \"x = (1,)\"\ninvalid:\n  - \"x = [1]\"\n"
+	tests := []struct {
+		name, value string
+		ok          bool
+	}{
+		{"alias of error", "error", true},
+		{"alias of warning", "warning", true},
+		{"alias of info", "info", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "rule-tests"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// The anchor sits on the note, so severity must follow its alias to reach the scalar.
+			// YAML forbids an anchor on an alias, so one hop always reaches the scalar.
+			write(t, filepath.Join(dir, "SEV02.yml"), "id: SEV02\nlanguage: python\nnote: &sev "+tt.value+"\nseverity: *sev\nmessage: 'Fix: use a tuple'\nrule:\n  kind: list\n")
+			write(t, filepath.Join(dir, "rule-tests", "SEV02-test.yml"), examples)
+			rs, faults := rules.Load(context.Background(), dir)
+			if tt.ok && (rs == nil || len(faults) != 0) {
+				t.Fatalf("Load = %v, %+v, want the rule to load", rs, faults)
+			}
+			if !tt.ok && (rs != nil || len(faults) != 1 || !strings.Contains(faults[0].Cause, `severity "`+tt.value+`"`)) {
+				t.Fatalf("Load = %v, %+v, want a fault naming severity %q", rs, faults, tt.value)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesRulesThatCannotFailACheck(t *testing.T) {
+	const examples = "id: SEV01\nvalid:\n  - \"x = (1,)\"\ninvalid:\n  - \"x = [1]\"\n"
+	tests := []struct {
+		name, severity, wantCause string
+	}{
+		{"missing", "", "has no severity"},
+		{"info", "severity: info\n", `severity "info"`},
+		{"hint", "severity: hint\n", `severity "hint"`},
+		{"off", "severity: off\n", `severity "off"`},
+		{"unknown", "severity: fatal\n", `severity "fatal"`},
+		{"empty", "severity: \"\"\n", "has no severity"},
+		{"null", "severity: null\n", "has no severity"},
+		{"mapping", "severity: {level: error}\n", "severity that is not a string"},
+		{"sequence", "severity: [error]\n", "severity that is not a string"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "rule-tests"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, "SEV01.yml"), "id: SEV01\nlanguage: python\n"+tt.severity+"message: 'Fix: use a tuple'\nrule:\n  kind: list\n")
+			write(t, filepath.Join(dir, "rule-tests", "SEV01-test.yml"), examples)
+			rs, faults := rules.Load(context.Background(), dir)
+			if rs != nil || len(faults) != 1 {
+				t.Fatalf("Load = %v, %+v, want one fault", rs, faults)
+			}
+			f := faults[0]
+			if f.Path != "SEV01.yml" || f.Rule != "SEV01" || !strings.Contains(f.Cause, "SEV01") || !strings.Contains(f.Cause, tt.wantCause) || !strings.Contains(f.Fix, "severity to error") || !strings.Contains(f.Fix, "warning") {
+				t.Errorf("fault = %+v, want path SEV01.yml, a cause naming the rule and containing %q, and a fix naming error and warning", f, tt.wantCause)
+			}
+		})
 	}
 }

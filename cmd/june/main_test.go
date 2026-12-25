@@ -392,7 +392,7 @@ func TestInvalidRuleGlobsNameTheirSource(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(shared, "rule-tests"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			rule := "id: BAD[01]\nlanguage: python\nseverity: off\nmessage: No lists.\nrule:\n  kind: list\n"
+			rule := "id: BAD[01]\nlanguage: python\nseverity: warning\nmessage: No lists.\nrule:\n  kind: list\n"
 			path := filepath.Join(shared, "odd name.yaml")
 			if err := os.WriteFile(path, []byte(rule+key+": ['src/**', '[unclosed']\n"), 0o644); err != nil {
 				t.Fatal(err)
