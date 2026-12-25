@@ -787,7 +787,7 @@ func countingAstGrep(t *testing.T) string {
 	return log
 }
 
-// One scan serves any number of files: it must stay one process and one tree walk, not one process per file.
+// One scan and one comment-extraction run serve all files, keeping subprocess counts independent of file count.
 // The property is the number of ast-grep runs, so the test counts them and does not time them.
 func TestScanThreeThousandFilesIsOneScanAndOneRun(t *testing.T) {
 	log := countingAstGrep(t)

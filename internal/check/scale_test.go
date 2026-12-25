@@ -142,7 +142,7 @@ func TestChangeSevenThousandChangedFiles(t *testing.T) {
 	expectWith(t, timed(t, budget, env, check.Request{Base: "main"}), want, "checked 7000 files, 7000 changed lines")
 }
 
-// What a run costs follows what changed, not how much the repository tracks.
+// A small change in a large repository keeps findings and scope limited to the changed files.
 func TestChangeInHugeRepoCostsTheChange(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a repository of 100000 files")
