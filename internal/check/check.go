@@ -26,7 +26,8 @@ const (
 	codeOptOut   = "june/opt-out"  // an opt-out comment is malformed and suppresses nothing
 )
 
-// Env is a snapshot of the caller's environment; nothing here reads ambient state.
+// Env is a snapshot of the caller's environment. The rest of the process environment is still read:
+// ast-grep is located through PATH and inherits the process environment, and scratch directories go under TMPDIR.
 type Env struct {
 	Dir  string
 	Vars map[string]string
@@ -122,7 +123,8 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if sc.scanDir != "" {
 		root = sc.scanDir
 	}
-	files, excluded := skip.filter(touched.pythonFiles())
+	changedPython := touched.pythonFiles()
+	files, excluded := skip.filter(changedPython)
 	scanned, err := rs.Scan(ctx, root, proj.prefix, files)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -259,7 +261,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if sc.notPresent > 0 {
 		sum += "; " + count(sc.notPresent, "changed .py path") + " skipped, absent from sparse checkout"
 	}
-	if len(files) == 0 && excluded > 0 {
+	if excluded > 0 && excluded == len(changedPython) && sc.notRegular == 0 && sc.notPresent == 0 {
 		sum += "; note: every changed Python file is excluded - if some should be checked, review the exclude paths"
 	} else if len(files) == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"

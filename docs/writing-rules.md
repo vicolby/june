@@ -90,8 +90,11 @@ The first draft matches one argument only (`print($ARG)`), but an example has tw
       "severity": "error",
       "file": ".june/rules/rule-tests/NOPRINT-test.yml",
       "rule": "NOPRINT",
-      "example": { "list": "invalid", "index": 2 },
-      "message": ".june/rules/rule-tests/NOPRINT-test.yml: rule NOPRINT invalid example #2 \"print(\\\"ready\\\", flush=True)\" is not reported by the rule. Fix: make the rule and its examples in rule-tests/NOPRINT-test.yml agree"
+      "message": ".june/rules/rule-tests/NOPRINT-test.yml: rule NOPRINT invalid example #2 \"print(\\\"ready\\\", flush=True)\" is not reported by the rule. Fix: make the rule and its examples in rule-tests/NOPRINT-test.yml agree",
+      "example": {
+        "list": "invalid",
+        "index": 2
+      }
     }
   ],
   "summary": ""

@@ -137,9 +137,9 @@ If a changed Python file cannot be read during scanning, june stops with exit 2 
 
 Notes and warnings never change the exit code. Coverage notes appear in the summary in every format; SARIF carries the summary as a `note` in `runs[].invocations[].toolExecutionNotifications`.
 
-- **Nothing checked.** When no changed `.py` file remains in scope, the summary includes `note: no changed Python files found`. If you expected some, check `--base` and the checkout (a `pull_request_target` checkout, say, has no diff). When changed `.py` files exist but every one is excluded, the note reads `every changed Python file is excluded` instead; check the [exclude paths](#excluding-paths).
+- **Nothing checked.** When no changed `.py` file remains in scope, the summary includes `note: no changed Python files found`. If you expected some, check `--base` and the checkout (a `pull_request_target` checkout, say, has no diff). When every changed `.py` file is excluded, and none was left out by narrowing or skipped as listed below, the note reads `every changed Python file is excluded` instead; check the [exclude paths](#excluding-paths).
 - **Paths left out.** In git-derived scope, changed `.py` paths that are symlinks or submodules are not read; the summary counts them as `N changed .py paths skipped, not regular files (symlink or submodule)`. A local run also counts changed paths absent from a sparse checkout as `N changed .py paths skipped, absent from sparse checkout`. Counts use `path` for a single skip. For unreadable text, see [Source encoding](#source-encoding).
-- **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: june/parse ...` as a warning, at most once per file, because rules matched only what the parser recovered there. Fix the syntax error.
+- **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: june/parse ...` as a warning, at most once per file, because rules matched only what the parser recovered there. Fix the syntax error. A syntax error the parser recovers by inserting a missing token (for example `def f(:` followed by an indented line) gets no `june/parse` warning.
 
 ## Rules
 
