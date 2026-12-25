@@ -261,9 +261,9 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if sc.notPresent > 0 {
 		sum += "; " + count(sc.notPresent, "changed .py path") + " skipped, absent from sparse checkout"
 	}
-	if excluded > 0 && excluded == len(changedPython) && sc.notRegular == 0 && sc.notPresent == 0 {
-		sum += "; note: every changed Python file under the working directory is excluded - if some should be checked, review the exclude paths"
-	} else if len(files) == 0 {
+	// With any file excluded the count below says why nothing may have been checked. The accounting of what else was
+	// left out (narrowing, the working directory, deletions, non-regular paths) is not complete enough to claim more.
+	if len(files) == 0 && excluded == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
 	}
 	if sc.base != "" {
