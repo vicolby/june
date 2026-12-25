@@ -45,7 +45,7 @@ Output is sorted and carries no clock and no ANSI, so the same input gives the s
 The repository root is the one path base for everything that affects a verdict or a report's identity. Outside git the working directory is the root. For the files a run checks, the same change and rules give the same findings and fingerprints from any directory; a run from a subdirectory checks only the changes below it.
 
 - A rule's `files:` and `ignores:` match the path relative to the repository root.
-- `--changed-lines` entries are relative to the repository root, as `git diff --name-only` prints them. From a subdirectory, entries outside it are not part of the check, but every Python entry that is not excluded must name a file at its repository-root path, so a list written relative to the subdirectory exits 2 unless its paths also name files at the root.
+- `--changed-lines` entries are relative to the repository root, as `git diff --name-only` prints them. From a subdirectory, entries outside it are not part of the check, but every Python entry that is not excluded and lies under the paths given must name a file at its repository-root path, so a list written relative to the subdirectory exits 2 unless its paths also name files at the root.
 - `.june/config.yml` `rules` and `exclude`, and the default rules directory, are relative to the repository root.
 - The GitLab `location.path`, the GitHub annotation file, the SARIF `uri` and every fingerprint use the repository-root path.
 - Text and JSON `file`, `--rules`, `--exclude` and positional paths are relative to the working directory, for people.
