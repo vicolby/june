@@ -405,6 +405,27 @@ func TestChangedLinesPreservesPathWhitespace(t *testing.T) {
 	expect(t, change(t, env, "app.py:1\n"), 0, "")
 }
 
+func TestChangedUnreadableFileNamesFileAndFix(t *testing.T) {
+	env := tree(t, map[string]string{"svc/locked.py": "x = 1\n"})
+	file := filepath.Join(env.Dir, "svc", "locked.py")
+	if err := os.Chmod(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(file, 0o644); err != nil {
+			t.Error(err)
+		}
+	})
+	res, err := check.Change(context.Background(), env, check.Request{Changed: strings.NewReader("svc/locked.py:1\n")})
+	if err != nil || res.Exit != 2 {
+		t.Fatalf("Change = %+v, %v, want refusal", res, err)
+	}
+	const want = "june: error: changed file svc/locked.py cannot be read. Fix: check its permissions"
+	if !strings.Contains(string(res.Out), want) || strings.Contains(string(res.Out), "ast-grep") {
+		t.Errorf("output = %q, want %q and no mention of ast-grep", res.Out, want)
+	}
+}
+
 func TestFailureOutputHasNoAbsolutePaths(t *testing.T) {
 	for _, failure := range []string{"rules directory", "rule file", "reader", "scan", "temporary directory"} {
 		t.Run(failure, func(t *testing.T) {

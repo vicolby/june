@@ -377,7 +377,7 @@ func (rs *RuleSet) Scan(ctx context.Context, root string, files []string) (Scann
 		}
 		source, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
 		if err != nil {
-			return Scanned{}, errors.New("a Python file cannot be read")
+			return Scanned{}, &ReadError{File: f}
 		}
 		source, reason := toUTF8(source)
 		if reason != "" {
@@ -496,6 +496,12 @@ func (rs *RuleSet) Scan(ctx context.Context, root string, files []string) (Scann
 	})
 	return out, nil
 }
+
+// ReadError is the error Scan returns when a Python file it was asked to scan cannot be read.
+// File is the slash-separated path Scan was given.
+type ReadError struct{ File string }
+
+func (e *ReadError) Error() string { return "a Python file cannot be read" }
 
 var errScanSetup = errors.New("the scan cannot create its configuration")
 
