@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -67,7 +68,7 @@ const usage = `usage:
 
 PATH narrows the check to those files and directories, relative to the working directory. Paths must match the repository spelling; case and symlinks are not normalized. An absolute path is refused.
 .june/rules and .june/config.yml are found at the repository root, or in the working directory outside git.
-Flags must precede paths.
+Flags must precede paths. A first argument made of lowercase letters and dashes is a command name, so write ./name for a path like that. Flags take one or two dashes alike.
 
 flags:
   --base REF            judge lines changed since the merge base of REF and HEAD
@@ -119,6 +120,11 @@ flags:
   --help, -h     print this help
 `
 
+// bareWord matches a first argument that could name a future command: lowercase letters and dashes only.
+// The known commands are dispatched before it is tried, so a path named like a command is spelled ./name.
+// Every other bare word is reserved, so adding a command later never changes what an existing invocation means.
+var bareWord = regexp.MustCompile(`^[a-z][a-z-]*$`)
+
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, env check.Env) int {
 	if len(args) > 0 && args[0] == "verify" {
 		return verify(ctx, args[1:], stdout, stderr, env)
@@ -129,8 +135,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if len(args) > 0 && args[0] == "new" {
 		return newRule(ctx, args[1:], stdout, stderr, env)
 	}
+	if len(args) > 0 && bareWord.MatchString(args[0]) {
+		return usageError(stderr, fmt.Sprintf("unknown command %s; to check a path named %s, write ./%s", args[0], args[0], args[0]))
+	}
 	fs := flag.NewFlagSet("june", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	showHelp := false
+	requestHelp := func(string) error {
+		showHelp = true
+		return nil
+	}
+	fs.BoolFunc("help", "print this help", requestHelp)
+	fs.BoolFunc("h", "print this help", requestHelp)
 	showVersion := fs.Bool("version", false, "print the version")
 	base := fs.String("base", "", "git ref; judge lines changed since its merge base with HEAD")
 	changedLines := fs.String("changed-lines", "", "file of touched lines, path:7 or path:7-12 per line; - reads stdin")
@@ -141,17 +157,34 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.Var(&rulesDirs, "rules", "rules directory, repeatable (default ./.june/rules)")
 	fs.Var(&excludes, "exclude", "path glob to keep out of the check, repeatable")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, usage)
-			return 0
-		}
 		return usageError(stderr, err.Error())
+	}
+	var versionSet, baseSet, changedLinesSet bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "version":
+			versionSet = true
+		case "base":
+			baseSet = true
+		case "changed-lines":
+			changedLinesSet = true
+		}
+	})
+	if versionSet && len(args) > 1 {
+		return usageError(stderr, "--version takes no other argument")
+	}
+	if baseSet && changedLinesSet {
+		return usageError(stderr, "--base and --changed-lines are exclusive")
 	}
 	paths := fs.Args()
 	for _, arg := range paths {
 		if strings.HasPrefix(arg, "-") {
 			return usageError(stderr, "flags must precede paths. Use: june [flags] [paths]; prefix paths starting with - with ./")
 		}
+	}
+	if showHelp {
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	if *showVersion {
 		line := check.ASTGrep(ctx)

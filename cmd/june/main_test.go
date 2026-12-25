@@ -91,7 +91,12 @@ func TestActionSmokeChecksEventOutcome(t *testing.T) {
 }
 
 func TestHelpPrintsUsageAndExitsZero(t *testing.T) {
-	for _, args := range [][]string{{"--help"}, {"-h"}, {"--legacy", "--help"}} {
+	for _, args := range [][]string{
+		{"--help"}, {"-help"}, {"--h"}, {"-h"},
+		{"--legacy", "--help"}, {"--help", "--legacy"},
+		{"--base", "--version", "--help"},
+		{"--changed-lines", "--base", "--help"},
+	} {
 		var out, errOut bytes.Buffer
 		if code := run(context.Background(), args, strings.NewReader(""), &out, &errOut, check.Env{Dir: t.TempDir()}); code != 0 {
 			t.Errorf("%v: exit = %d, want 0", args, code)
@@ -1200,5 +1205,107 @@ func TestInitCleansUpAfterWriteFailure(t *testing.T) {
 				t.Fatalf("retry did not populate %s: %v", tc.target, err)
 			}
 		})
+	}
+}
+
+func TestBareFirstWordsAreReservedForCommands(t *testing.T) {
+	env := project(t)
+	if err := os.MkdirAll(filepath.Join(env.Dir, "review"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"review", "src", "some-command"} {
+		code, stdout, stderr := runArgs(t, env, word)
+		want := "unknown command " + word + "; to check a path named " + word + ", write ./" + word
+		if code != 2 || stdout != "" || !strings.Contains(stderr, want) {
+			t.Errorf("%s: exit = %d, stdout = %q, stderr = %q", word, code, stdout, stderr)
+		}
+	}
+	// Paths with a dot, a slash or a flag before them are not command names.
+	for _, args := range [][]string{{"./review"}, {"app.py"}, {"--format", "text", "app.py"}, {"."}} {
+		if _, _, stderr := runArgs(t, env, args...); strings.Contains(stderr, "unknown command") {
+			t.Errorf("%v: refused as a command: %q", args, stderr)
+		}
+	}
+}
+
+func TestBaseAndChangedLinesAreExclusive(t *testing.T) {
+	env := project(t)
+	for _, flags := range [][]string{
+		{"--base", "main", "--changed-lines", "-"},
+		{"--changed-lines", "-", "--base", "main"},
+		{"--base", "", "--changed-lines", "-"},
+		{"--base", "main", "--changed-lines", ""},
+		{"--base=", "--changed-lines="},
+		{"--changed-lines=", "--base="},
+		{"--base", "main", "--base", "", "--changed-lines", "-"},
+		{"--changed-lines", "-", "--changed-lines", "", "--base", "main"},
+		{"--base", "main", "--changed-lines", "-", "--base="},
+		{"--base", "main", "--changed-lines", "-", "--changed-lines="},
+		{"-base", "main", "-changed-lines", "-"},
+		{"-changed-lines=", "-base="},
+		{"-base=main", "--changed-lines="},
+		{"--base=", "-changed-lines=-"},
+		{"--base", "main", "--help", "--changed-lines", "-"},
+		{"--changed-lines", "-", "-h", "--base", "main"},
+	} {
+		for _, help := range []string{"", "--help", "-help", "--h", "-h"} {
+			cases := [][]string{flags}
+			if help != "" {
+				cases = [][]string{append([]string{help}, flags...), append(append([]string{}, flags...), help)}
+			}
+			for _, args := range cases {
+				code, stdout, stderr := runArgs(t, env, args...)
+				if code != 2 || stdout != "" || !strings.Contains(stderr, "--base and --changed-lines are exclusive") {
+					t.Errorf("%q: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+				}
+			}
+		}
+	}
+}
+
+func TestVersionTakesNoOtherArgument(t *testing.T) {
+	env := project(t)
+	for _, args := range [][]string{
+		{"--version", "--format", "bogus"}, {"--version", "app.py"}, {"--format", "text", "--version"},
+		{"--version", "--version=false"}, {"--version=false", "--version"},
+		{"--version=false", "app.py"}, {"-version=true", "--"},
+	} {
+		code, stdout, stderr := runArgs(t, env, args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "--version takes no other argument") {
+			t.Errorf("%v: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+	for _, versionFlag := range []string{"--version", "-version", "--version=true", "-version=false"} {
+		for _, help := range []string{"--help", "-help", "--h", "-h"} {
+			for _, args := range [][]string{{versionFlag, help}, {help, versionFlag}} {
+				code, stdout, stderr := runArgs(t, env, args...)
+				if code != 2 || stdout != "" || !strings.Contains(stderr, "--version takes no other argument") {
+					t.Errorf("%v: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+				}
+			}
+		}
+	}
+}
+
+func TestHelpDoesNotHideFlagsAfterPaths(t *testing.T) {
+	for _, args := range [][]string{
+		{"--help", "app.py", "--version"},
+		{"--help", "--base", "main", "app.py", "--changed-lines", "-"},
+		{"--help", "--changed-lines", "-", "app.py", "--base", "main"},
+	} {
+		code, stdout, stderr := runArgs(t, project(t), args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "flags must precede paths") {
+			t.Errorf("%v: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+}
+
+func TestSingleDashLongFlagsEqualDoubleDash(t *testing.T) {
+	env := project(t)
+	for _, flag := range []string{"-changed-lines", "--changed-lines"} {
+		code, stdout, stderr := runArgs(t, env, flag, "/nonexistent-changed-lines")
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "the changed-lines file cannot be read") {
+			t.Errorf("%s: exit = %d, stdout = %q, stderr = %q", flag, code, stdout, stderr)
+		}
 	}
 }

@@ -42,7 +42,13 @@ Output is sorted and carries no clock and no ANSI, so the same input gives the s
 
 ## Flags and commands (Stable)
 
-Commands and flags are listed in the [README](README.md#usage), including `june init` and its `--ci` flag. A flag is not renamed or removed, and its meaning does not change, within a major version. New flags and new values of `--format` can be added in a minor release. `june --help` output is for people and can change.
+`june`, `june init` (with `--ci`), `june verify`, `june new` and `june --version` and their flags are listed in the [README](README.md#usage). A flag is not renamed or removed, and its meaning does not change, within a major version. New flags and new values of `--format` can be added in a minor release. `june --help` output is for people and can change.
+
+Command namespace:
+
+- The commands are `init`, `verify` and `new`. A first argument starting with a lowercase letter and containing only lowercase letters and dashes that is not one of them is refused with exit 2 and `unknown command X; to check a path named X, write ./X`. Those words are reserved so a new command is a minor release; `review` is reserved and has no implementation. Paths with a `.` or `/` and positional arguments after flags are interpreted as paths; flags and their values still follow the [usage rules](README.md#usage).
+- `--base` with `--changed-lines` is refused with exit 2. `--version` with any other argument is refused with exit 2.
+- Both long-flag spellings documented in [Usage](README.md#usage) are Stable.
 
 ## Environment variables (Stable)
 
