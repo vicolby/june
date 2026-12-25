@@ -66,13 +66,13 @@ func manyChanges(t *testing.T, n int) (check.Env, string) {
 	var names []string
 	for i := 0; i < n; i++ {
 		name := fmt.Sprintf("%s/pkg%03d/mod%05d.py", long, i%100, i)
-		files[name] = "x = 1\n"
+		files[name] = "x = 1  # june: ignore[PY012] kept\n"
 		names = append(names, name)
 	}
 	env := repo(t, files)
 	var want strings.Builder
 	for _, name := range sortedCopy(names) {
-		write(t, filepath.Join(env.Dir, name), "x = 1\n"+old)
+		write(t, filepath.Join(env.Dir, name), files[name]+old)
 		fmt.Fprintf(&want, "%s:2:9: %s", name, py012)
 	}
 	return env, want.String()
@@ -102,7 +102,6 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-// One check serves any number of changed files: it must stay one scan and at most one comment run, not one process per file.
 func TestChangeThreeThousandChangedFilesIsOneScanAndOneRun(t *testing.T) {
 	calls := countingAstGrep(t)
 	env, want := manyChanges(t, 3000)
@@ -117,8 +116,8 @@ func TestChangeThreeThousandChangedFilesIsOneScanAndOneRun(t *testing.T) {
 			runs++
 		}
 	}
-	if scans != 1 || runs > 1 {
-		t.Errorf("ast-grep ran %d scans and %d runs for 3000 changed files, want 1 scan and at most 1 run (all calls: %q)", scans, runs, calls())
+	if scans != 1 || runs != 1 {
+		t.Errorf("ast-grep ran %d scans and %d runs for 3000 changed files, want 1 scan and 1 run (all calls: %q)", scans, runs, calls())
 	}
 }
 
@@ -151,24 +150,7 @@ func TestChangeInHugeRepoCostsTheChange(t *testing.T) {
 	env := hugeRepo(t, 100_000)
 	write(t, filepath.Join(env.Dir, "d0", "s0", "f0.py"), "x = 0\n"+old)
 	write(t, filepath.Join(env.Dir, "d0", "s0", "fresh.py"), old)
-	// The first run warms the file system cache. The budget is for a run in a working repository, and
-	// three tries keep a noisy machine from failing a run that costs the change and not the repository.
-	if _, err := check.Change(context.Background(), env, check.Request{Base: "main"}); err != nil {
-		t.Fatal(err)
-	}
-	var res check.Result
-	for try := 1; ; try++ {
-		ctx, cancel := context.WithTimeout(context.Background(), slowdown*time.Second)
-		var err error
-		res, err = check.Change(ctx, env, check.Request{Base: "main"})
-		cancel()
-		if err == nil {
-			break
-		}
-		if try == 3 {
-			t.Fatalf("a one-file change in a repository of 100000 files did not finish within %v in %d tries: %v", slowdown*time.Second, try, err)
-		}
-	}
+	res := timed(t, time.Second, env, check.Request{Base: "main"})
 	expectWith(t, res, "d0/s0/f0.py:2:9: "+py012+"d0/s0/fresh.py:1:9: "+py012, "checked 2 files, 2 changed lines")
 }
 
