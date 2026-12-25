@@ -91,7 +91,12 @@ func TestActionSmokeChecksEventOutcome(t *testing.T) {
 }
 
 func TestHelpPrintsUsageAndExitsZero(t *testing.T) {
-	for _, args := range [][]string{{"--help"}, {"-h"}, {"--legacy", "--help"}} {
+	for _, args := range [][]string{
+		{"--help"}, {"-help"}, {"--h"}, {"-h"},
+		{"--legacy", "--help"}, {"--help", "--legacy"},
+		{"--base", "--version", "--help"},
+		{"--changed-lines", "--base", "--help"},
+	} {
 		var out, errOut bytes.Buffer
 		if code := run(context.Background(), args, strings.NewReader(""), &out, &errOut, check.Env{Dir: t.TempDir()}); code != 0 {
 			t.Errorf("%v: exit = %d, want 0", args, code)
@@ -1203,16 +1208,72 @@ func TestBareFirstWordsAreReservedForCommands(t *testing.T) {
 }
 
 func TestBaseAndChangedLinesAreExclusive(t *testing.T) {
-	code, stdout, stderr := runArgs(t, project(t), "--base", "main", "--changed-lines", "-")
-	if code != 2 || stdout != "" || !strings.Contains(stderr, "--base and --changed-lines are exclusive") {
-		t.Errorf("exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	env := project(t)
+	for _, flags := range [][]string{
+		{"--base", "main", "--changed-lines", "-"},
+		{"--changed-lines", "-", "--base", "main"},
+		{"--base", "", "--changed-lines", "-"},
+		{"--base", "main", "--changed-lines", ""},
+		{"--base=", "--changed-lines="},
+		{"--changed-lines=", "--base="},
+		{"--base", "main", "--base", "", "--changed-lines", "-"},
+		{"--changed-lines", "-", "--changed-lines", "", "--base", "main"},
+		{"--base", "main", "--changed-lines", "-", "--base="},
+		{"--base", "main", "--changed-lines", "-", "--changed-lines="},
+		{"-base", "main", "-changed-lines", "-"},
+		{"-changed-lines=", "-base="},
+		{"-base=main", "--changed-lines="},
+		{"--base=", "-changed-lines=-"},
+		{"--base", "main", "--help", "--changed-lines", "-"},
+		{"--changed-lines", "-", "-h", "--base", "main"},
+	} {
+		for _, help := range []string{"", "--help", "-help", "--h", "-h"} {
+			cases := [][]string{flags}
+			if help != "" {
+				cases = [][]string{append([]string{help}, flags...), append(append([]string{}, flags...), help)}
+			}
+			for _, args := range cases {
+				code, stdout, stderr := runArgs(t, env, args...)
+				if code != 2 || stdout != "" || !strings.Contains(stderr, "--base and --changed-lines are exclusive") {
+					t.Errorf("%q: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+				}
+			}
+		}
 	}
 }
 
 func TestVersionTakesNoOtherArgument(t *testing.T) {
-	for _, args := range [][]string{{"--version", "--format", "bogus"}, {"--version", "app.py"}, {"--format", "text", "--version"}} {
-		code, stdout, stderr := runArgs(t, project(t), args...)
+	env := project(t)
+	for _, args := range [][]string{
+		{"--version", "--format", "bogus"}, {"--version", "app.py"}, {"--format", "text", "--version"},
+		{"--version", "--version=false"}, {"--version=false", "--version"},
+		{"--version=false", "app.py"}, {"-version=true", "--"},
+	} {
+		code, stdout, stderr := runArgs(t, env, args...)
 		if code != 2 || stdout != "" || !strings.Contains(stderr, "--version takes no other argument") {
+			t.Errorf("%v: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+	for _, versionFlag := range []string{"--version", "-version", "--version=true", "-version=false"} {
+		for _, help := range []string{"--help", "-help", "--h", "-h"} {
+			for _, args := range [][]string{{versionFlag, help}, {help, versionFlag}} {
+				code, stdout, stderr := runArgs(t, env, args...)
+				if code != 2 || stdout != "" || !strings.Contains(stderr, "--version takes no other argument") {
+					t.Errorf("%v: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+				}
+			}
+		}
+	}
+}
+
+func TestHelpDoesNotHideFlagsAfterPaths(t *testing.T) {
+	for _, args := range [][]string{
+		{"--help", "app.py", "--version"},
+		{"--help", "--base", "main", "app.py", "--changed-lines", "-"},
+		{"--help", "--changed-lines", "-", "app.py", "--base", "main"},
+	} {
+		code, stdout, stderr := runArgs(t, project(t), args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "flags must precede paths") {
 			t.Errorf("%v: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
 		}
 	}

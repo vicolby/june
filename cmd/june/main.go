@@ -140,6 +140,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	fs := flag.NewFlagSet("june", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	showHelp := false
+	requestHelp := func(string) error {
+		showHelp = true
+		return nil
+	}
+	fs.BoolFunc("help", "print this help", requestHelp)
+	fs.BoolFunc("h", "print this help", requestHelp)
 	showVersion := fs.Bool("version", false, "print the version")
 	base := fs.String("base", "", "git ref; judge lines changed since its merge base with HEAD")
 	changedLines := fs.String("changed-lines", "", "file of touched lines, path:7 or path:7-12 per line; - reads stdin")
@@ -150,11 +157,24 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.Var(&rulesDirs, "rules", "rules directory, repeatable (default ./.june/rules)")
 	fs.Var(&excludes, "exclude", "path glob to keep out of the check, repeatable")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, usage)
-			return 0
-		}
 		return usageError(stderr, err.Error())
+	}
+	var versionSet, baseSet, changedLinesSet bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "version":
+			versionSet = true
+		case "base":
+			baseSet = true
+		case "changed-lines":
+			changedLinesSet = true
+		}
+	})
+	if versionSet && len(args) > 1 {
+		return usageError(stderr, "--version takes no other argument")
+	}
+	if baseSet && changedLinesSet {
+		return usageError(stderr, "--base and --changed-lines are exclusive")
 	}
 	paths := fs.Args()
 	for _, arg := range paths {
@@ -162,10 +182,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return usageError(stderr, "flags must precede paths. Use: june [flags] [paths]; prefix paths starting with - with ./")
 		}
 	}
+	if showHelp {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
 	if *showVersion {
-		if len(args) > 1 {
-			return usageError(stderr, "--version takes no other argument")
-		}
 		line := check.ASTGrep(ctx)
 		if err := ctx.Err(); err != nil {
 			return finish(env.Dir, stdout, stderr, check.Result{}, err)
@@ -174,9 +195,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	}
 
-	if *base != "" && *changedLines != "" {
-		return usageError(stderr, "--base and --changed-lines are exclusive")
-	}
 	req := check.Request{Rules: rulesDirs, Exclude: excludes, Paths: paths, Base: *base, Legacy: *legacy, IgnoreSpace: *ignoreSpace}
 	if *format != "" {
 		f, ok := diag.ParseFormat(*format)
