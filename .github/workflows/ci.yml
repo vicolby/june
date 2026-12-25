@@ -28,6 +28,11 @@ jobs:
         run: test "$(ast-grep --version)" = "ast-grep $(cat .ast-grep-version)"
       - run: go vet ./...
       - run: go test -race ./...
+      # The suite must also pass with coverage on, and the number lands in the job summary.
+      - name: Coverage
+        run: |
+          go test -count=1 -coverprofile="$RUNNER_TEMP/cover.out" ./...
+          go tool cover -func="$RUNNER_TEMP/cover.out" | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
       # The binary on a fixture repository, with the variables GitLab sets in a merge request
       # pipeline. A real GitLab pipeline needs a GitLab runner and project: see COMPATIBILITY.md.
       - name: Simulated GitLab pipeline on a fixture repository
