@@ -95,6 +95,10 @@ type Diagnostic struct {
 	Authored string
 	// Note and URL are the rule's own note and url fields, for a finding. Empty when the rule has none.
 	Note, URL string
+	// ExampleList and ExampleIndex name the example a failure is about, as "valid" or "invalid" and its number from
+	// one in that list. Empty and zero when it is about no example.
+	ExampleList  string
+	ExampleIndex int
 }
 
 // File is an extra artifact rendered beside the plain output.

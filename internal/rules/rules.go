@@ -62,6 +62,10 @@ type Fault struct {
 	Cause string
 	Fix   string
 	Also  *Place
+	// ExampleList and ExampleIndex name the failing example, as "valid" or "invalid" and its number from one in
+	// that list of the examples file. Empty and zero when the fault is not about one example or it cannot be told.
+	ExampleList  string
+	ExampleIndex int
 }
 
 // general is a fault that concerns no rules directory.
@@ -1000,13 +1004,17 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 		if n > 0 {
 			ordinal = fmt.Sprintf("#%d ", n)
 		}
-		faults = append(faults, Fault{
+		f := Fault{
 			Dir:   where[c.rule].place.Dir,
 			Path:  path,
 			Rule:  c.rule,
 			Cause: fmt.Sprintf("rule %s %s example %s%q %s", c.rule, c.kind, ordinal, oneLine(c.code), c.problem),
 			Fix:   fmt.Sprintf(exampleFixHint, path),
-		})
+		}
+		if n > 0 {
+			f.ExampleList, f.ExampleIndex = c.kind, n
+		}
+		faults = append(faults, f)
 	}
 	if len(faults) > 0 {
 		return faults

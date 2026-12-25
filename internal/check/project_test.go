@@ -280,7 +280,7 @@ func TestInitWritesAStarterThatVerifiesAndIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := workflow.Jobs["june"].Steps
-	if len(steps) != 2 || steps[0].Uses != "actions/checkout@v4" || steps[0].With["fetch-depth"] != 0 {
+	if len(steps) != 2 || steps[0].Uses != "actions/checkout@v7" || steps[0].With["fetch-depth"] != 0 {
 		t.Fatalf("checkout contract: %+v", steps)
 	}
 	if _, ok := steps[0].With["fetch-depth"]; !ok || steps[1].Uses != "vicolby/june@v1.2.3" {

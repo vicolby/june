@@ -95,7 +95,7 @@ june --help | -h
 
 | Flag | Meaning |
 | --- | --- |
-| `PATH` | Narrow the check to these files and directories, relative to the working directory. Paths must match the repository spelling; case and symlinks are not normalized. Paths left out by narrowing are not counted as excluded. An absolute path, a path that does not exist, or a path that lies outside the working directory exits 2. Flags must precede paths; prefix paths starting with `-` with `./`. Prefix a bare lowercase first path with `./` too (`./src`, `./review`) to avoid command dispatch. Paths with a `.` or `/` and paths after flags are interpreted as paths. |
+| `PATH` | Narrow the check to these files and directories, relative to the working directory. Paths must match the repository spelling; case and symlinks are not normalized. Paths left out by narrowing are not counted as excluded. An absolute path, a path that does not exist, or a path that lies outside the working directory exits 2. Flags must precede paths; prefix paths starting with `-` with `./`. Prefix a bare lowercase first path with `./` too (`./src`, `./docs`) to avoid command dispatch. Paths with a `.` or `/` and paths after flags are interpreted as paths. |
 | `--rules DIR` | Rules directory, relative to the working directory; repeatable for checks and `verify`; `new` takes one. Default: `rules` in `.june/config.yml`, else `.june/rules`. |
 | `--ci PROVIDER` | With `june init`: write `github` (default) or `gitlab` CI configuration. |
 | `--base REF` | Judge lines changed since the merge base of `REF` and `HEAD`. Exclusive with `--changed-lines`: giving both exits 2. |
@@ -108,7 +108,7 @@ june --help | -h
 | `--version` | Print the june and ast-grep versions. It takes no other argument: any other flag or path with it exits 2. |
 | `--help`, `-h` | Print usage and flags to stdout and exit 0. |
 
-Long flags take one or two dashes alike: `-base main` is `--base main`. Both spellings are supported. See the [command namespace contract](COMPATIBILITY.md#flags-and-commands-stable) for reserved command names, including `review`, and stability guarantees.
+Long flags take one or two dashes alike: `-base main` is `--base main`. Both spellings are supported. See the [command namespace contract](COMPATIBILITY.md#flags-and-commands-stable) for reserved command names and stability guarantees.
 
 Use a full-history git checkout.
 
@@ -137,9 +137,9 @@ If a changed Python file cannot be read during scanning, june stops with exit 2 
 
 Notes and warnings never change the exit code. Coverage notes appear in the summary in every format; SARIF carries the summary as a `note` in `runs[].invocations[].toolExecutionNotifications`.
 
-- **Nothing checked.** When no changed `.py` file remains in scope, the summary includes `note: no changed Python files found`. If you expected some, check `--base` and the checkout (a `pull_request_target` checkout, say, has no diff).
+- **Nothing checked.** When no changed `.py` file remains in scope, the summary includes `note: no changed Python files found`. If you expected some, check `--base` and the checkout (a `pull_request_target` checkout, say, has no diff). When any changed `.py` file was excluded, the summary carries no such note and its `N files excluded` count says what was left out; check the [exclude paths](#excluding-paths).
 - **Paths left out.** In git-derived scope, changed `.py` paths that are symlinks or submodules are not read; the summary counts them as `N changed .py paths skipped, not regular files (symlink or submodule)`. A local run also counts changed paths absent from a sparse checkout as `N changed .py paths skipped, absent from sparse checkout`. Counts use `path` for a single skip. For unreadable text, see [Source encoding](#source-encoding).
-- **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: june/parse ...` as a warning, at most once per file, because rules matched only what the parser recovered there. Fix the syntax error.
+- **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: june/parse ...` as a warning, at most once per file, because rules matched only what the parser recovered there. Fix the syntax error. A syntax error the parser recovers by inserting a missing token (for example `def f(:` followed by an indented line) gets no `june/parse` warning.
 
 ## Rules
 
@@ -147,7 +147,7 @@ june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules
 
 Every rule has `valid` and `invalid` examples in `rule-tests/`. A normal run verifies the rules it loads first; run `june verify --rules DIR` in the CI of a repo that keeps its own rules. To write one, start from `june new RULE` and see [Writing rules](docs/writing-rules.md).
 
-A rule's optional `note` and `url` print under each of its findings and travel into the JSON, SARIF, GitHub and GitLab output. Rules can share utility rules kept in a `utils/` directory beside the rule files. `june verify --rule ID` checks one rule's examples, and `--format json` makes a failing example machine-readable, with the examples file, the rule and the example's number. The rule ID namespace `june` is reserved: a rule whose ID starts with `june`, in any case, is refused when rules load, and `june new` refuses it too. june reports its own diagnostics under codes in that namespace, so they never collide with your rule IDs and cannot be opted out of. Their stable codes and report fields are defined in [Compatibility](COMPATIBILITY.md#rule-ids-stable), and their JSON kinds in the [output contract](COMPATIBILITY.md#output-formats).
+A rule's optional `note` and `url` print under each of its findings and travel into the JSON, SARIF, GitHub and GitLab output. Rules can share utility rules kept in a `utils/` directory beside the rule files. `june verify --rule ID` checks one rule's examples, and `--format json` makes a failing example machine-readable, with the examples file, the rule and an `example` field holding its list (`valid` or `invalid`) and number. The rule ID namespace `june` is reserved: a rule whose ID starts with `june`, in any case, is refused when rules load, and `june new` refuses it too. june reports its own diagnostics under codes in that namespace, so they never collide with your rule IDs and cannot be opted out of. Their stable codes and report fields are defined in [Compatibility](COMPATIBILITY.md#rule-ids-stable), and their JSON kinds in the [output contract](COMPATIBILITY.md#output-formats).
 
 A rule can scope itself with ast-grep's `files:` and `ignores:`, matched against the path relative to the repository root, wherever june runs, so `files: ['svc/**']` scopes the same files from `svc/` as from the root. Outside git the working directory is the root. If a file cannot be staged at its original path, a run using path-scoped rules exits 2. `june verify` refuses unsupported rule keys (such as `fix` or `labels`), naming the key, and reports bad globs against the offending rule file.
 
@@ -225,7 +225,7 @@ jobs:
   june:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: vicolby/june@vX.Y.Z
@@ -246,7 +246,7 @@ For code scanning, write SARIF and upload it; `--format sarif` prints only the l
 ```yaml
       - run: june --format sarif > june.sarif
       - if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: june.sarif
 ```
@@ -295,7 +295,7 @@ The job is named `june-check` so it does not clash with an existing `june` job; 
 ```yaml
 repos:
   - repo: https://github.com/vicolby/june
-    rev: v0.5.0  # latest release tag; v0.3.0 is the first with the hook
+    rev: vX.Y.Z  # a release tag, v0.3.0 or later: the first with the hook
     hooks:
       - id: june
         args: [--rules, path/to/rules]  # omit to use the configured rules

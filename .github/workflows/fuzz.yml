@@ -1,7 +1,9 @@
 name: fuzz
 
-# The corpus in each package's testdata/fuzz runs in every `go test`. This explores beyond it once a
-# week, for a minute per parser; a crash shows up here with its input, to add as a regression case.
+# Each fuzz target runs its seed inputs (the f.Add calls in internal/*/fuzz_test.go) in every `go test`, and a
+# committed testdata/fuzz corpus would run there too, but none exists yet. This explores beyond the seeds once a
+# week, for a minute per parser; a crash shows up here with its input, to commit under testdata/fuzz as a regression
+# case.
 on:
   schedule:
     - cron: "43 5 * * 1"

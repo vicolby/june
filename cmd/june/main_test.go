@@ -194,7 +194,25 @@ func TestExcludeFlagKeepsPathsOutOfTheCheck(t *testing.T) {
 	var out, errOut bytes.Buffer
 	args := []string{"--exclude", "gen/**", "--exclude", "app.py", "--changed-lines", "-"}
 	code := run(context.Background(), args, strings.NewReader("app.py:2\n"), &out, &errOut, project(t))
-	if code != 0 || out.String() != "june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout; 1 file excluded\n" || errOut.Len() != 0 {
+	if code != 0 || out.String() != "june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; 1 file excluded\n" || errOut.Len() != 0 {
+		t.Errorf("exit = %d, stdout = %q, stderr = %q", code, out.String(), errOut.String())
+	}
+}
+
+func TestExcludedSummaryMakesNoNoneFoundClaimWhenNarrowingAlsoLeftFilesOut(t *testing.T) {
+	env := project(t)
+	for _, rel := range []string{filepath.Join("src", "gen", "x.py"), filepath.Join("lib", "y.py")} {
+		if err := os.MkdirAll(filepath.Join(env.Dir, filepath.Dir(rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(env.Dir, rel), []byte("x = 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errOut bytes.Buffer
+	args := []string{"--exclude", "src/gen/**", "--changed-lines", "-", "./src"}
+	code := run(context.Background(), args, strings.NewReader("src/gen/x.py:1\nlib/y.py:1\n"), &out, &errOut, env)
+	if code != 0 || out.String() != "june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; 1 file excluded\n" || errOut.Len() != 0 {
 		t.Errorf("exit = %d, stdout = %q, stderr = %q", code, out.String(), errOut.String())
 	}
 }

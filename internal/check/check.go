@@ -26,7 +26,8 @@ const (
 	codeOptOut   = "june/opt-out"  // an opt-out comment is malformed and suppresses nothing
 )
 
-// Env is a snapshot of the caller's environment; nothing here reads ambient state.
+// Env is a snapshot of the caller's environment. The rest of the process environment is still read:
+// git and ast-grep are located through the process PATH, ast-grep inherits the process environment, and scratch directories go under TMPDIR.
 type Env struct {
 	Dir  string
 	Vars map[string]string
@@ -122,7 +123,8 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if sc.scanDir != "" {
 		root = sc.scanDir
 	}
-	files, excluded := skip.filter(touched.pythonFiles())
+	changedPython := touched.pythonFiles()
+	files, excluded := skip.filter(changedPython)
 	scanned, err := rs.Scan(ctx, root, proj.prefix, files)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -259,7 +261,9 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if sc.notPresent > 0 {
 		sum += "; " + count(sc.notPresent, "changed .py path") + " skipped, absent from sparse checkout"
 	}
-	if len(files) == 0 {
+	// With any file excluded the count below says why nothing may have been checked. The accounting of what else was
+	// left out (narrowing, the working directory, deletions, non-regular paths) is not complete enough to claim more.
+	if len(files) == 0 && excluded == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
 	}
 	if sc.base != "" {
@@ -572,7 +576,7 @@ func faultDiagnostics(base string, display []string, faults []rules.Fault) []dia
 		if f.Also != nil {
 			cause += " (also defined in " + label(base, display[f.Also.Dir], f.Also.Path) + ")"
 		}
-		d := diag.Diagnostic{Kind: diag.Failure, Sev: diag.Error, Code: f.Rule}
+		d := diag.Diagnostic{Kind: diag.Failure, Sev: diag.Error, Code: f.Rule, ExampleList: f.ExampleList, ExampleIndex: f.ExampleIndex}
 		if f.Dir == rules.NoDir {
 			d.Msg = cause + ". Fix: " + f.Fix
 		} else {

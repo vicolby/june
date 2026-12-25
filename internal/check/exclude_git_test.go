@@ -292,3 +292,62 @@ func TestExcludedSevenThousandGitPaths(t *testing.T) {
 		})
 	}
 }
+
+// The summary says "no changed Python files found" only when none was changed. A run where something was excluded
+// reports the excluded count and makes no claim about the rest, which narrowing, the working directory, deletions
+// and non-regular paths can also leave out.
+func TestExcludedSummaryMakesNoClaimAboutWhatElseWasLeftOut(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		dir     string
+		paths   []string
+		globs   []string
+		files   map[string]string
+		edit    []string
+		remove  []string
+		symlink map[string]string
+	}{
+		{name: "an excluded edit beside a deleted file", globs: []string{"vendor/**"},
+			files: map[string]string{"vendor/a.py": "x = 1\n", "lib/b.py": "x = 1\n"}, edit: []string{"vendor/a.py"}, remove: []string{"lib/b.py"}},
+		{name: "an excluded edit beside a sibling of the working directory", dir: "svc", globs: []string{"gen/**"}, // --exclude globs are relative to the working directory
+			files: map[string]string{"svc/gen/x.py": "x = 1\n", "lib/y.py": "x = 1\n"}, edit: []string{"svc/gen/x.py", "lib/y.py"}},
+		{name: "an excluded edit beside a file narrowed out", paths: []string{"src"}, globs: []string{"src/gen/**"},
+			files: map[string]string{"src/gen/x.py": "x = 1\n", "lib/y.py": "x = 1\n"}, edit: []string{"src/gen/x.py", "lib/y.py"}},
+		{name: "an excluded edit beside an untracked symlink narrowed out", paths: []string{"src"}, globs: []string{"src/gen/**"},
+			files: map[string]string{"src/gen/x.py": "x = 1\n"}, edit: []string{"src/gen/x.py"}, symlink: map[string]string{"lib/link.py": "../src/gen/x.py"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := repo(t, tt.files)
+			for _, f := range tt.edit {
+				write(t, filepath.Join(env.Dir, filepath.FromSlash(f)), "x = 22\n")
+			}
+			for _, f := range tt.remove {
+				if err := os.Remove(filepath.Join(env.Dir, filepath.FromSlash(f))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, target := range tt.symlink {
+				if err := os.MkdirAll(filepath.Join(env.Dir, filepath.Dir(name)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, filepath.Join(env.Dir, filepath.FromSlash(name))); err != nil {
+					t.Skipf("symlinks are not available: %v", err)
+				}
+			}
+			run := env
+			if tt.dir != "" {
+				run = check.Env{Dir: filepath.Join(env.Dir, tt.dir)}
+			}
+			res, err := check.Change(context.Background(), run, check.Request{Base: "main", Exclude: tt.globs, Paths: tt.paths})
+			if err != nil || res.Exit != 0 {
+				t.Fatalf("Change = %d %s, %v, want exit 0", res.Exit, res.Out, err)
+			}
+			sum := summaryOf(res)
+			if strings.Contains(sum, "note:") || !strings.Contains(sum, "checked 0 files") || !strings.Contains(sum, "1 file excluded") {
+				t.Errorf("summary = %q, want nothing checked, one file excluded and no note", sum)
+			}
+		})
+	}
+}

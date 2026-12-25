@@ -215,3 +215,29 @@ func TestActionHonorsConfiguredAndExplicitRules(t *testing.T) {
 		})
 	}
 }
+
+// COMPATIBILITY.md freezes the action's inputs: these names, each optional with an empty default.
+func TestActionInputsAreTheStableOnes(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "action.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var action struct {
+		Inputs map[string]struct {
+			Default  *string
+			Required bool
+		}
+	}
+	if err := yaml.Unmarshal(data, &action); err != nil {
+		t.Fatal(err)
+	}
+	if len(action.Inputs) != 3 {
+		t.Errorf("inputs = %v, want version, rules and base: a new one is a documented addition", action.Inputs)
+	}
+	for _, name := range []string{"version", "rules", "base"} {
+		in, ok := action.Inputs[name]
+		if !ok || in.Required || in.Default == nil || *in.Default != "" {
+			t.Errorf("input %s = %+v, want optional with an empty default", name, in)
+		}
+	}
+}
