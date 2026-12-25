@@ -935,12 +935,27 @@ func TestScanRefusesStandInPathsForScopedRules(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesTheReservedParseErrorID(t *testing.T) {
-	dir := t.TempDir()
-	writeRule(t, dir, "june-parse-error.yml", "june-parse-error", "x = (1,)")
-	rs, faults := rules.Load(context.Background(), dir)
-	if rs != nil || len(faults) != 1 || !strings.Contains(faults[0].Cause, "reserved") {
-		t.Fatalf("Load = %v, %v, want one reserved-id fault and no rule set", rs, faults)
+func TestLoadRefusesIDsInTheReservedJuneNamespace(t *testing.T) {
+	for _, id := range []string{"june-parse-error", "JUNE-Parse-Error", "june", "JUNE001", "June_x", "june/encoding", "june/parse", "june/opt-out", "junebug"} {
+		t.Run(id, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "r.yml"), "id: \""+id+"\"\nlanguage: python\nseverity: error\nmessage: No lists.\nrule:\n  kind: list\n")
+			rs, faults := rules.Load(context.Background(), dir)
+			if rs != nil || len(faults) != 1 || faults[0].Path != "r.yml" || faults[0].Rule != id ||
+				!strings.Contains(faults[0].Cause, "reserved") || !strings.Contains(faults[0].Fix, "does not start with june") {
+				t.Fatalf("Load = %v, %+v, want one reserved-id fault naming the rule and a Fix, and no rule set", rs, faults)
+			}
+		})
+	}
+}
+
+func TestLoadKeepsIDsThatOnlyContainJune(t *testing.T) {
+	for _, id := range []string{"MY_JUNE", "PY-june", "ju", "jun"} {
+		dir := t.TempDir()
+		writeRule(t, dir, "r.yml", id, "x = (1,)")
+		if rs, faults := rules.Load(context.Background(), dir); rs == nil || len(faults) != 0 {
+			t.Errorf("Load(%q) = %v, %+v, want a rule set: only a leading june is reserved", id, rs, faults)
+		}
 	}
 }
 
@@ -1304,7 +1319,7 @@ func TestScaffoldNeverOverwrites(t *testing.T) {
 }
 
 func TestScaffoldRefusesUnusableIDs(t *testing.T) {
-	for _, id := range []string{"", "a/b", "../x", "a b", "a: b", "-x", ".", "june-parse-error", "JUNE-Parse-Error"} {
+	for _, id := range []string{"", "a/b", "../x", "a b", "a: b", "-x", ".", "june-parse-error", "JUNE-Parse-Error", "june", "June001", "JUNE_x", "junebug", "june/new"} {
 		dir := t.TempDir()
 		if made, fault := rules.Scaffold(dir, id); made != nil || fault == nil {
 			t.Errorf("Scaffold(%q) = %v, %+v, want a fault", id, made, fault)

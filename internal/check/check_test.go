@@ -81,7 +81,7 @@ var summaryLine = regexp.MustCompile(`^june: \d+ errors?, \d+ warnings?, \d+ opt
 
 // skippedText is the warning june prints when a Python file is left out of the scan.
 func skippedText(file, reason string) string {
-	return file + ":1:1: ENCODING file not scanned: " + reason + ". Fix: add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8\n"
+	return file + ":1:1: june/encoding file not scanned: " + reason + ". Fix: add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8\n"
 }
 
 func wantSkippedSummary(t *testing.T, res check.Result, n int) {
@@ -594,10 +594,10 @@ def g(x=[]):  # june: ignore[PY012] untouched line
 	env := tree(t, map[string]string{"a.py": body})
 	res := change(t, env, "a.py:1-12\n")
 	expect(t, res, 1, "a.py:1:15: PY012 opt-out: shared on purpose\n"+
-		"a.py:3:15: OPTOUT malformed opt-out suppresses nothing: the reason is required. Fix: write # june: ignore[RULE] reason\n"+
-		"a.py:5:15: OPTOUT malformed opt-out suppresses nothing: rule PY999 does not exist. Fix: name a rule from the rules directory\n"+
+		"a.py:3:15: june/opt-out malformed opt-out suppresses nothing: the reason is required. Fix: write # june: ignore[RULE] reason\n"+
+		"a.py:5:15: june/opt-out malformed opt-out suppresses nothing: rule PY999 does not exist. Fix: name a rule from the rules directory\n"+
 		"a.py:7:14: PY012 opt-out: nothing here (suppresses nothing: no PY012 finding on this line)\n"+
-		"a.py:9:15: OPTOUT malformed opt-out suppresses nothing: the comment must start with `# june: ignore[`. Fix: write # june: ignore[RULE] reason\n"+
+		"a.py:9:15: june/opt-out malformed opt-out suppresses nothing: the comment must start with `# june: ignore[`. Fix: write # june: ignore[RULE] reason\n"+
 		"a.py:3:9: "+py012+
 		"a.py:5:9: "+py012+
 		"a.py:9:9: "+py012+
@@ -618,7 +618,7 @@ func TestOptOutControlCharactersAreEscaped(t *testing.T) {
 	res := change(t, env, "a.py:1-3\n")
 	expect(t, res, 1, "a.py:1:19: PY012 opt-out: \\x1b[2K\\x1b[1Gapproved\n"+
 		"a.py:2:18: PY012 opt-out: café \"quoted\" \\path \\x1b[2Kunmatched (suppresses nothing: no PY012 finding on this line)\n"+
-		"a.py:3:19: OPTOUT malformed opt-out suppresses nothing: rule NO\\x1b[2KPE does not exist. Fix: name a rule from the rules directory\n"+
+		"a.py:3:19: june/opt-out malformed opt-out suppresses nothing: rule NO\\x1b[2KPE does not exist. Fix: name a rule from the rules directory\n"+
 		"a.py:3:9: "+py012)
 	for _, r := range string(res.Out) {
 		if unicode.IsControl(r) && r != '\n' {
@@ -654,7 +654,7 @@ func TestOptOutNearMissesSuppressNothing(t *testing.T) {
 			t.Run(tc.comment+"/"+value, func(t *testing.T) {
 				prefix := "def f(x=" + value + "): pass  "
 				env := tree(t, map[string]string{"a.py": prefix + tc.comment + "\nx = 1\n"})
-				out := fmt.Sprintf("a.py:1:%d: OPTOUT malformed opt-out suppresses nothing: %s. Fix: write # june: ignore[RULE] reason\n", len(prefix)+1, tc.problem)
+				out := fmt.Sprintf("a.py:1:%d: june/opt-out malformed opt-out suppresses nothing: %s. Fix: write # june: ignore[RULE] reason\n", len(prefix)+1, tc.problem)
 				exit := 0
 				if value == "[]" {
 					exit = 1
@@ -1144,8 +1144,8 @@ func TestOptOutFollowsOtherComments(t *testing.T) {
 		"def b(x=[]):  # type: ignore # june: ignore[PY012]\n    pass\n" +
 		"def c(x=[]):  # note june: ignore[PY012] prose, not an opt-out\n    pass\n"})
 	expect(t, change(t, env, "a.py:1-6\n"), 1, "a.py:1:15: PY012 opt-out: shared on purpose\n"+
-		"a.py:3:15: OPTOUT malformed opt-out suppresses nothing: the reason is required. Fix: write # june: ignore[RULE] reason\n"+
-		"a.py:5:15: OPTOUT malformed opt-out suppresses nothing: the comment must start with `# june: ignore[`. Fix: write # june: ignore[RULE] reason\n"+
+		"a.py:3:15: june/opt-out malformed opt-out suppresses nothing: the reason is required. Fix: write # june: ignore[RULE] reason\n"+
+		"a.py:5:15: june/opt-out malformed opt-out suppresses nothing: the comment must start with `# june: ignore[`. Fix: write # june: ignore[RULE] reason\n"+
 		"a.py:3:9: "+py012+
 		"a.py:5:9: "+py012)
 }
@@ -1158,7 +1158,7 @@ func TestOptOutEmbeddedMarkersWarn(t *testing.T) {
 		t.Run(prefix, func(t *testing.T) {
 			env := tree(t, map[string]string{"a.py": "def a(x=[]):  " + prefix + " june: ignore[PY012] shared on purpose\n    pass\n" +
 				"x = 1  " + prefix + " june: ignore[PY012] clean line\n"})
-			const warning = "OPTOUT malformed opt-out suppresses nothing: the comment must start with `# june: ignore[`. Fix: write # june: ignore[RULE] reason\n"
+			const warning = "june/opt-out malformed opt-out suppresses nothing: the comment must start with `# june: ignore[`. Fix: write # june: ignore[RULE] reason\n"
 			expect(t, change(t, env, "a.py:1-3\n"), 1, "a.py:1:15: "+warning+
 				"a.py:3:8: "+warning+
 				"a.py:1:9: "+py012)
@@ -1194,7 +1194,7 @@ func TestTouchedLineInsideSyntaxErrorWarns(t *testing.T) {
 	t.Parallel()
 	env := tree(t, map[string]string{"bad.py": "x = 1\ndef broken(:\n    return (1,\n", "ok.py": "x = 1\n"})
 	res := change(t, env, "bad.py:2\nok.py:1\n")
-	want := "bad.py:2:1: PARSE a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again\n"
+	want := "bad.py:2:1: june/parse a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again\n"
 	expect(t, res, 0, want)
 	if got, want := summaryOf(res), "june: 0 errors, 1 warning, 0 opt-outs; checked 2 files, 2 changed lines"; got != want {
 		t.Errorf("summary = %q, want %q", got, want)

@@ -11,7 +11,7 @@ june new --rules rules MY001    # or into another rules directory
 
 Directory selection follows the [usage](../README.md#usage) and [config](../README.md#config-file) contracts.
 
-The scaffold is a rule that already verifies (it flags `print(...)`): edit the pattern, the message and the examples together. `june new` never overwrites a file, and an id must start with a letter or digit, followed by letters, digits, `-` or `_`.
+The scaffold is a rule that already verifies (it flags `print(...)`): edit the pattern, the message and the examples together. `june new` never overwrites a file, and an id must start with a letter or digit, followed by letters, digits, `-` or `_`. Ids starting with `june`, in any case, are reserved for june's own diagnostics such as `june/encoding`, and are refused.
 
 ## Anatomy of a rule
 

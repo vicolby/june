@@ -256,7 +256,7 @@ func TestGitScopeBinaryTransitions(t *testing.T) {
 				t.Helper()
 				res := against(t, env, "main")
 				expect(t, res, tc.exit, tc.out)
-				if strings.Contains(tc.out, "ENCODING") {
+				if strings.Contains(tc.out, "june/encoding") {
 					wantSkippedSummary(t, res, 1)
 				}
 			}
@@ -965,7 +965,7 @@ func TestNonUTF8PythonFilesAreTranscodedOrSkippedLoudly(t *testing.T) {
 	for _, want := range []string{
 		"ok.py:2:",
 		"pkg/legacy.py:3:",
-		`pkg/broken.py:1:1: ENCODING file not scanned: it is not valid UTF-8 and declares no other encoding.`,
+		`pkg/broken.py:1:1: june/encoding file not scanned: it is not valid UTF-8 and declares no other encoding.`,
 		"1 warning,",
 		"; 1 file skipped, not readable as text;",
 		"checked 2 files",

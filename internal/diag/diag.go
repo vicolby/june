@@ -34,7 +34,22 @@ const (
 	OptOut
 	// Legacy is a rule match on an untouched line, listed as information only, rendered as legacy: file:line:col: CODE message.
 	Legacy
+	// Notice is june's own coverage note, never a rule's finding: a file it did not scan, a syntax error that limited the rules,
+	// or a pull request that judged nothing. A notice with a File is located and rendered like a finding, under a Code in the june/ namespace.
+	// One without a File has no location and is rendered like a failure, as june: <severity>: <Msg>.
+	Notice
 )
+
+// located reports whether d points at a place in a file, which decides how most formats render it.
+func (d Diagnostic) located() bool {
+	switch d.Kind {
+	case Failure:
+		return false
+	case Notice:
+		return d.File != ""
+	}
+	return true
+}
 
 // Format selects the rendering of a diagnostic list.
 type Format string
@@ -97,10 +112,10 @@ func Render(ds []Diagnostic, summary string, f Format) (out []byte, files []File
 
 	var b bytes.Buffer
 	for _, d := range sorted {
-		switch d.Kind {
-		case Failure:
+		switch {
+		case !d.located():
 			fmt.Fprintf(&b, "june: %s: %s\n", d.Sev, escapeControls(d.Msg))
-		case Legacy:
+		case d.Kind == Legacy:
 			fmt.Fprintf(&b, "legacy: %s:%d:%d: %s %s\n", escapeControls(d.File), d.Line, d.Col, escapeControls(d.Code), escapeControls(d.Msg))
 		default:
 			fmt.Fprintf(&b, "%s:%d:%d: %s %s\n", escapeControls(d.File), d.Line, d.Col, escapeControls(d.Code), escapeControls(d.Msg))
@@ -152,21 +167,14 @@ func indentedDetails(d Diagnostic) string {
 }
 
 // annotation is a GitHub Actions workflow command for d, ending in a newline.
-// A failure has no location, so it is annotated without a file.
-// Legacy matches and opt-outs are information, so they are notices.
+// A failure or an unlocated notice has no location, so it is annotated without a file.
+// Legacy matches and opt-outs are information, so they are notices; a june notice carries its own severity.
 func annotation(d Diagnostic) string {
 	level := "notice"
-	switch {
-	case d.Kind == Failure && d.Sev == Warning:
-		level = "warning"
-	case d.Kind == Failure:
-		level = "error"
-	case d.Kind == Finding && d.Sev == Error:
-		level = "error"
-	case d.Kind == Finding:
-		level = "warning"
+	if d.Kind == Failure || d.Kind == Finding || d.Kind == Notice {
+		level = d.Sev.String()
 	}
-	if d.Kind == Failure {
+	if !d.located() {
 		return fmt.Sprintf("::%s title=june::%s\n", level, commandData(d.Msg))
 	}
 	msg := commandData(d.Msg)
@@ -195,7 +203,7 @@ func commandProperty(s string) string {
 }
 
 // codeQuality renders findings and opt-outs as a GitLab Code Quality report.
-// Legacy matches and failures are information or have no location, so they stay out.
+// Legacy matches, failures and unlocated notices are information or have no location, so they stay out.
 // A fingerprint hashes the file, rule, message and the ordinal among identical ones in sorted order,
 // so it survives edits that only move a finding to another line.
 func codeQuality(sorted []Diagnostic) []byte {
@@ -220,7 +228,7 @@ func codeQuality(sorted []Diagnostic) []byte {
 	prints := fingerprints(sorted)
 	report := []entry{}
 	for i, d := range sorted {
-		if d.Kind != Finding && d.Kind != OptOut {
+		if !d.located() || d.Kind == Legacy {
 			continue
 		}
 		e := entry{
@@ -285,12 +293,12 @@ func sortDiagnostics(ds []Diagnostic) {
 }
 
 func less(a, b Diagnostic) bool {
-	if a.Kind != b.Kind {
+	if ka, kb := a.Kind.rank(), b.Kind.rank(); ka != kb {
 		// Legacy information always closes the list; otherwise opt-outs and failures lead findings.
 		if a.Kind == Legacy || b.Kind == Legacy {
 			return b.Kind == Legacy
 		}
-		return a.Kind > b.Kind
+		return ka > kb
 	}
 	if a.File != b.File {
 		return a.File < b.File
@@ -305,4 +313,12 @@ func less(a, b Diagnostic) bool {
 		return a.Code < b.Code
 	}
 	return a.Msg < b.Msg
+}
+
+// rank orders kinds in a list: higher leads. A notice sorts with findings, by location.
+func (k Kind) rank() Kind {
+	if k == Notice {
+		return Finding
+	}
+	return k
 }

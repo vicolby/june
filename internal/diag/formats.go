@@ -27,6 +27,8 @@ func (k Kind) String() string {
 		return "opt-out"
 	case Legacy:
 		return "legacy"
+	case Notice:
+		return "notice"
 	}
 	return "finding"
 }
@@ -54,7 +56,7 @@ func jsonReport(sorted []Diagnostic, summary string) []byte {
 	list := []entry{}
 	for _, d := range sorted {
 		e := entry{Kind: d.Kind.String(), Severity: d.Sev.String(), Message: d.Msg, Note: d.Note, URL: d.URL}
-		if d.Kind != Failure {
+		if d.located() {
 			e.File, e.Line, e.Column, e.Rule = d.File, d.Line, d.Col, d.Code
 		} else {
 			e.File, e.Rule = d.File, d.Code // a failure names its file and rule only when it concerns them, as a failing example does
@@ -69,8 +71,8 @@ func jsonReport(sorted []Diagnostic, summary string) []byte {
 }
 
 // sarifReport renders a SARIF 2.1.0 log for GitHub code scanning. Paths are repository-relative when known.
-// Findings are results at their level, opt-outs and legacy matches are notes, and a failure is a tool
-// execution notification, since it has no location.
+// Findings and located notices are results at their severity, opt-outs and legacy matches are notes, and a failure or
+// an unlocated notice is a tool execution notification, since it has no location.
 func sarifReport(sorted []Diagnostic, summary string) []byte {
 	type text struct {
 		Text string `json:"text"`
@@ -112,9 +114,9 @@ func sarifReport(sorted []Diagnostic, summary string) []byte {
 	seen := map[string]int{} // rule id to its index in rules
 	successful := true
 	for i, d := range sorted {
-		if d.Kind == Failure {
+		if !d.located() {
 			notes = append(notes, notification{d.Sev.String(), text{d.Msg}})
-			if d.Sev == Error {
+			if d.Kind == Failure && d.Sev == Error {
 				successful = false
 			}
 			continue
@@ -123,11 +125,8 @@ func sarifReport(sorted []Diagnostic, summary string) []byte {
 		p.ArtifactLocation.URI = cmp.Or(d.Path, d.File)
 		p.Region = region{max(d.Line, 1), d.Col}
 		level := "note"
-		if d.Kind == Finding {
-			level = "warning"
-			if d.Sev == Error {
-				level = "error"
-			}
+		if d.Kind == Finding || d.Kind == Notice {
+			level = d.Sev.String()
 		}
 		at, known := seen[d.Code]
 		if !known {
@@ -233,7 +232,7 @@ func StepSummary(ds []Diagnostic, summary string) []byte {
 		}
 		rows++
 		where, rule, sev := "", "", d.Sev.String()
-		if d.Kind != Failure {
+		if d.located() {
 			where = fmt.Sprintf("`%s:%d:%d`", strings.ReplaceAll(escapeControls(cmp.Or(d.Path, d.File)), "`", "'"), d.Line, d.Col)
 			rule = mdText(d.Code)
 		}
