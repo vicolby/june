@@ -27,7 +27,7 @@ const (
 )
 
 // Env is a snapshot of the caller's environment. The rest of the process environment is still read:
-// ast-grep is located through PATH and inherits the process environment, and scratch directories go under TMPDIR.
+// git and ast-grep are located through the process PATH, ast-grep inherits the process environment, and scratch directories go under TMPDIR.
 type Env struct {
 	Dir  string
 	Vars map[string]string
