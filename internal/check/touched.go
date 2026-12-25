@@ -69,7 +69,7 @@ func (t touchedSet) lineCount(file string) int {
 const listFix = "write one path:7 or path:7-12 per line, with paths relative to the repository root"
 
 // readTouched parses the supplied list, whose paths are relative to the project root.
-// Lines outside the working directory are left out, as a git change outside it is, but every Python path must still name a file.
+// Lines outside the working directory are left out, as a git change outside it is, but every Python path must still name a file unless excluded.
 // The returned message is a complete "<cause>. Fix: <instruction>" refusal.
 func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, *string) {
 	fail := func(format string, a ...any) (touchedSet, *string) {
