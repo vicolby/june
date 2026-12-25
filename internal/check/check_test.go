@@ -723,8 +723,13 @@ func TestRulesFaultsRefuseVerifyAndRunAlike(t *testing.T) {
 		},
 		{
 			name:  "rule ast-grep rejects",
-			files: map[string]string{"LST01.yml": "id: LST01\nlanguage: python\nmessage: m\nrule:\n  kind: list\n  bogus: 1\n", sidecar: goodExamples},
+			files: map[string]string{"LST01.yml": "id: LST01\nlanguage: python\nseverity: error\nmessage: m\nrule:\n  kind: list\n  bogus: 1\n", sidecar: goodExamples},
 			out:   "june: error: rules/LST01.yml: ast-grep cannot parse the rule (",
+		},
+		{
+			name:  "missing severity",
+			files: map[string]string{"LST01.yml": "id: LST01\nlanguage: python\nmessage: m\nrule:\n  kind: list\n", sidecar: goodExamples},
+			out:   "june: error: rules/LST01.yml: rule LST01 has no severity, so it could never fail a check. Fix: set severity to error to fail the check, or to warning to report without failing\n",
 		},
 		{
 			name:  "empty message",
@@ -969,7 +974,7 @@ func TestFailingExampleNamesItsOwnDirectory(t *testing.T) {
 func TestUnparseableRuleNamesItsOwnDirectory(t *testing.T) {
 	t.Parallel()
 	env := tree(t, map[string]string{"app.py": "x = [1]\n"})
-	write(t, filepath.Join(env.Dir, "shared", "rule.yml"), "id: BAD01\nlanguage: python\nmessage: m\nrule:\n  kind: list\n  bogus: 1\n")
+	write(t, filepath.Join(env.Dir, "shared", "rule.yml"), "id: BAD01\nlanguage: python\nseverity: error\nmessage: m\nrule:\n  kind: list\n  bogus: 1\n")
 	write(t, filepath.Join(env.Dir, "shared", "rule-tests", "BAD01-test.yml"), "id: BAD01\nvalid:\n  - \"x = (1,)\"\ninvalid:\n  - \"x = [1]\"\n")
 	res := changeWith(t, env, []string{".june/rules", "shared"}, "app.py:1\n")
 	if res.Exit != 2 || !strings.HasPrefix(string(res.Out), "june: error: shared/rule.yml: ast-grep cannot parse the rule (") {

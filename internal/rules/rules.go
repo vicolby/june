@@ -180,6 +180,7 @@ type ruleDoc struct {
 	ID       string    `yaml:"id"`
 	Message  string    `yaml:"message"`
 	Language string    `yaml:"language"`
+	Severity string    `yaml:"severity"`
 	Note     yaml.Node `yaml:"note"`
 	URL      yaml.Node `yaml:"url"`
 }
@@ -800,6 +801,13 @@ func readRule(dir, name string) (entry, []Fault) {
 	}
 	if !strings.EqualFold(doc.Language, "python") {
 		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: "the rule language is not Python", Fix: "set language to python"}}
+	}
+	if doc.Severity != "error" && doc.Severity != "warning" {
+		cause := fmt.Sprintf("rule %s has severity %q, which june does not accept", doc.ID, doc.Severity)
+		if doc.Severity == "" {
+			cause = fmt.Sprintf("rule %s has no severity, so it could never fail a check", doc.ID)
+		}
+		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: cause, Fix: "set severity to error to fail the check, or to warning to report without failing"}}
 	}
 	if unused := unusedKeys(raw); len(unused) > 0 {
 		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which june does not use", doc.ID, quoteKeys(unused)), Fix: "remove it; june reads only " + strings.Join(usedKeys, ", ") + ", so put the correction in the message"}}
