@@ -310,7 +310,7 @@ func TestExcludedSummaryMakesNoClaimAboutWhatElseWasLeftOut(t *testing.T) {
 	}{
 		{name: "an excluded edit beside a deleted file", globs: []string{"vendor/**"},
 			files: map[string]string{"vendor/a.py": "x = 1\n", "lib/b.py": "x = 1\n"}, edit: []string{"vendor/a.py"}, remove: []string{"lib/b.py"}},
-		{name: "an excluded edit beside a sibling of the working directory", dir: "svc", globs: []string{"svc/gen/**"},
+		{name: "an excluded edit beside a sibling of the working directory", dir: "svc", globs: []string{"gen/**"}, // --exclude globs are relative to the working directory
 			files: map[string]string{"svc/gen/x.py": "x = 1\n", "lib/y.py": "x = 1\n"}, edit: []string{"svc/gen/x.py", "lib/y.py"}},
 		{name: "an excluded edit beside a file narrowed out", paths: []string{"src"}, globs: []string{"src/gen/**"},
 			files: map[string]string{"src/gen/x.py": "x = 1\n", "lib/y.py": "x = 1\n"}, edit: []string{"src/gen/x.py", "lib/y.py"}},
@@ -345,8 +345,8 @@ func TestExcludedSummaryMakesNoClaimAboutWhatElseWasLeftOut(t *testing.T) {
 				t.Fatalf("Change = %d %s, %v, want exit 0", res.Exit, res.Out, err)
 			}
 			sum := summaryOf(res)
-			if strings.Contains(sum, "note:") {
-				t.Errorf("summary = %q, want no note", sum)
+			if strings.Contains(sum, "note:") || !strings.Contains(sum, "checked 0 files") || !strings.Contains(sum, "1 file excluded") {
+				t.Errorf("summary = %q, want nothing checked, one file excluded and no note", sum)
 			}
 		})
 	}
