@@ -18,7 +18,7 @@ The scaffold is a rule that already verifies (it flags `print(...)`): edit the p
 ```yaml
 id: MY001
 language: python
-severity: error          # error fails the check; warning and hint do not
+severity: error          # use error (fails the check) or warning
 message: "Do not call print in library code. Fix: log with the logging module."
 note: Printed output is lost under a service manager.   # optional
 url: https://example.com/guidelines/logging             # optional
