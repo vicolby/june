@@ -35,7 +35,7 @@ func at(env check.Env, dir string) check.Env {
 	return env
 }
 
-// The same change and rules give the same verdict from the repository root and from any directory below it.
+// A rule judges a file by its repository-root path from any directory; a subdirectory run checks only the changes below it.
 func TestRuleFilesAndIgnoresAreRepositoryRootRelativeFromASubdirectory(t *testing.T) {
 	t.Parallel()
 	env := scopedRepo(t)
@@ -105,29 +105,44 @@ func TestGitLabReportIdentityIsTheSameFromASubdirectory(t *testing.T) {
 	}
 }
 
+func sarifFingerprint(t *testing.T, env check.Env, req check.Request) string {
+	t.Helper()
+	req.Format = diag.SARIF
+	res, err := check.Change(context.Background(), env, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log struct {
+		Runs []struct {
+			Results []struct {
+				PartialFingerprints map[string]string `json:"partialFingerprints"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(res.Out, &log); err != nil || len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 {
+		t.Fatalf("SARIF = %s (%v), want one result", res.Out, err)
+	}
+	return log.Runs[0].Results[0].PartialFingerprints["june/v1"]
+}
+
 // SARIF fingerprints are the same value as GitLab's.
 func TestSARIFFingerprintIsTheSameFromASubdirectory(t *testing.T) {
 	t.Parallel()
 	env := scopedRepo(t)
-	print := func(e check.Env) string {
-		res, err := check.Change(context.Background(), e, check.Request{Base: "main", Format: diag.SARIF})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var log struct {
-			Runs []struct {
-				Results []struct {
-					PartialFingerprints map[string]string `json:"partialFingerprints"`
-				} `json:"results"`
-			} `json:"runs"`
-		}
-		if err := json.Unmarshal(res.Out, &log); err != nil || len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 {
-			t.Fatalf("SARIF = %s (%v), want one result", res.Out, err)
-		}
-		return log.Runs[0].Results[0].PartialFingerprints["june/v1"]
-	}
-	if root, sub := print(env), print(at(env, "svc")); root == "" || root != sub {
+	req := check.Request{Base: "main"}
+	if root, sub := sarifFingerprint(t, env, req), sarifFingerprint(t, at(env, "svc"), req); root == "" || root != sub {
 		t.Errorf("fingerprints = %q from the root, %q from svc, want the same", root, sub)
+	}
+}
+
+// A legacy match hashes the rule's message like a finding does, so it keeps the fingerprint it gets once touched.
+func TestLegacySARIFFingerprintHashesTheRuleMessage(t *testing.T) {
+	t.Parallel()
+	env := tree(t, map[string]string{"app.py": "def f(a=[]): pass\nx = 1\n"})
+	legacy := sarifFingerprint(t, env, check.Request{Changed: strings.NewReader("app.py:2\n"), Legacy: true})
+	finding := sarifFingerprint(t, env, check.Request{Changed: strings.NewReader("app.py:1\n")})
+	if legacy == "" || legacy != finding {
+		t.Errorf("fingerprints = %q as legacy, %q as a finding, want the same", legacy, finding)
 	}
 }
 

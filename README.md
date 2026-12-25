@@ -117,7 +117,7 @@ june --rules path/to/rules --base main
 june src/api tests/test_api.py   # only those paths
 ```
 
-`.june/rules` and `.june/config.yml` are found at the repository root, so a run from `svc/` uses the same rules as one from the root. Outside git they resolve from the working directory. The repository root is the one path base for what decides a verdict and for a report's identity: a rule's `files:` and `ignores:`, `--changed-lines`, the GitLab report paths and every fingerprint. The same change and rules give the same exit code, findings and fingerprints from any directory in the repository. Text and JSON `file` paths stay relative to the working directory, for people; GitHub annotations, the GitLab report and SARIF use repository-root paths. Outside git the working directory is the root.
+`.june/rules` and `.june/config.yml` are found at the repository root, so a run from `svc/` uses the same rules as one from the root. Outside git they resolve from the working directory. The repository root is the one path base for what decides a verdict and for a report's identity: a rule's `files:` and `ignores:`, `--changed-lines`, the GitLab report paths and every fingerprint. For the files a run checks, the same change and rules give the same findings and fingerprints from any directory; a run from a subdirectory checks only the changes below it. Text and JSON `file` paths stay relative to the working directory, for people; GitHub annotations, the GitLab report and SARIF use repository-root paths. Outside git the working directory is the root.
 
 ### Setting up
 

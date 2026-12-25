@@ -42,7 +42,7 @@ Output is sorted and carries no clock and no ANSI, so the same input gives the s
 
 ## Paths (Stable)
 
-The repository root is the one path base for everything that affects a verdict or a report's identity. Outside git the working directory is the root. The same change and rules give the same exit code, findings and fingerprints from any directory in the repository.
+The repository root is the one path base for everything that affects a verdict or a report's identity. Outside git the working directory is the root. For the files a run checks, the same change and rules give the same findings and fingerprints from any directory; a run from a subdirectory checks only the changes below it.
 
 - A rule's `files:` and `ignores:` match the path relative to the repository root.
 - `--changed-lines` entries are relative to the repository root, as `git diff --name-only` prints them. From a subdirectory, entries outside it are not part of the check.

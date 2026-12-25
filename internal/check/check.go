@@ -191,7 +191,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		path := m.File
 		if !touched.has(path, m.Line) {
 			if req.Legacy && !legacyOptOut[site{path, m.Line, m.Rule}] {
-				ds = append(ds, diag.Diagnostic{File: path, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg})
+				ds = append(ds, diag.Diagnostic{File: path, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg, Authored: m.Msg})
 				legacy++
 			}
 			continue
