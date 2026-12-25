@@ -72,6 +72,10 @@ func findProject(ctx context.Context, env Env) (project, *string) {
 	if root != "" {
 		p.dir, p.prefix = root, prefix
 	}
+	if _, err := os.Lstat(resolve(p.dir, ".june/config.yaml")); err == nil {
+		msg := ".june/config.yaml is not read. Fix: rename it to " + defaultConfig
+		return p, &msg
+	}
 	raw, err := os.ReadFile(resolve(p.dir, defaultConfig))
 	switch {
 	case err == nil:

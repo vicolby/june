@@ -163,6 +163,7 @@ func TestBadExcludeRefuses(t *testing.T) {
 		{"empty glob", nil, []string{""}, `the exclude pattern "" is not a valid glob. Fix:`},
 		{"absolute glob", nil, []string{"/etc/**"}, `the exclude pattern "/etc/**" is not a valid glob. Fix:`},
 		{"unclosed class", nil, []string{"[a"}, `the exclude pattern "[a" is not a valid glob. Fix:`},
+		{"config yaml spelling", map[string]string{".june/config.yaml": "exclude: [a]\n"}, nil, ".june/config.yaml is not read. Fix: rename it to .june/config.yml"},
 		{"bad config glob", map[string]string{".june/config.yml": "exclude: ['[a']\n"}, nil, `the exclude pattern "[a" is not a valid glob. Fix:`},
 		{"unknown config key", map[string]string{".june/config.yml": "exclude: [a]\nseverity: off\n"}, nil, ".june/config.yml is not a valid june config ("},
 		{"config not yaml", map[string]string{".june/config.yml": "exclude: [\n"}, nil, ".june/config.yml is not a valid june config ("},
