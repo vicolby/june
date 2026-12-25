@@ -810,3 +810,25 @@ func TestFingerprintIgnoresJunesOwnWording(t *testing.T) {
 		t.Errorf("a different rule message kept the fingerprint")
 	}
 }
+
+func TestRenderJSONGivesAFailingExampleItsListAndNumber(t *testing.T) {
+	example := diag.Diagnostic{Kind: diag.Failure, Sev: diag.Error, File: "rules/rule-tests/X-test.yml", Code: "X", Msg: "bad example", ExampleList: "invalid", ExampleIndex: 2}
+	other := diag.Diagnostic{Kind: diag.Failure, Sev: diag.Error, Msg: "no ast-grep"}
+	out, _ := diag.Render([]diag.Diagnostic{example, other}, "", diag.JSON)
+	var doc struct {
+		Diagnostics []map[string]any
+	}
+	if err := json.Unmarshal(out, &doc); err != nil || len(doc.Diagnostics) != 2 {
+		t.Fatalf("out = %s, %v", out, err)
+	}
+	for _, d := range doc.Diagnostics {
+		got, has := d["example"]
+		if d["message"] == "bad example" {
+			if want := map[string]any{"list": "invalid", "index": float64(2)}; !reflect.DeepEqual(got, want) {
+				t.Errorf("example = %v, want %v", got, want)
+			}
+		} else if has {
+			t.Errorf("a failure about no example has an example field: %v", d)
+		}
+	}
+}

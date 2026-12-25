@@ -259,7 +259,9 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if sc.notPresent > 0 {
 		sum += "; " + count(sc.notPresent, "changed .py path") + " skipped, absent from sparse checkout"
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && excluded > 0 {
+		sum += "; note: every changed Python file is excluded - if some should be checked, review the exclude paths"
+	} else if len(files) == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
 	}
 	if sc.base != "" {
@@ -572,7 +574,7 @@ func faultDiagnostics(base string, display []string, faults []rules.Fault) []dia
 		if f.Also != nil {
 			cause += " (also defined in " + label(base, display[f.Also.Dir], f.Also.Path) + ")"
 		}
-		d := diag.Diagnostic{Kind: diag.Failure, Sev: diag.Error, Code: f.Rule}
+		d := diag.Diagnostic{Kind: diag.Failure, Sev: diag.Error, Code: f.Rule, ExampleList: f.ExampleList, ExampleIndex: f.ExampleIndex}
 		if f.Dir == rules.NoDir {
 			d.Msg = cause + ". Fix: " + f.Fix
 		} else {

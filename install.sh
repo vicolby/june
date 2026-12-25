@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the june release binary.
 #
-#   curl -fsSL https://raw.githubusercontent.com/vicolby/june/main/install.sh | sh
+#   curl -fsSL https://github.com/vicolby/june/releases/download/vX.Y.Z/install.sh | JUNE_VERSION=X.Y.Z sh
 #
 # Environment:
 #   JUNE_VERSION           Release to install, with or without the leading "v". Default: latest.
@@ -13,7 +13,8 @@
 #   JUNE_VERIFY            See README.md (Install) for release authentication.
 #   JUNE_RELEASES_URL      Release base URL. Default: https://github.com/vicolby/june/releases.
 #
-# In CI set JUNE_VERSION and fetch this script from a release tag, not main.
+# Fetch this script from a release asset, as above, and set JUNE_VERSION to the same release, so the script and the
+# binary it installs agree. Without JUNE_VERSION the latest release is installed.
 # The script downloads the archive and checksums.txt, verifies the sha256 and only then installs.
 
 set -eu

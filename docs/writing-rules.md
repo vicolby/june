@@ -73,7 +73,7 @@ june verify --rule MY001 --format json   # the same, machine-readable
 june verify                              # every rule, as CI does
 ```
 
-Every rule file is still read, so a broken file anywhere refuses the run, but only the named rule's examples run. A failing example is reported by its number in the `valid` or `invalid` list. `--format` takes `text`, `json`, `sarif` or `github` (`gitlab` prints text, since verify has no findings). In JSON a failure names the examples file and the rule, so a tool does not have to parse the sentence. A success has an empty `diagnostics` list and the summary.
+Every rule file is still read, so a broken file anywhere refuses the run, but only the named rule's examples run. A failing example is reported by its number in the `valid` or `invalid` list. `--format` takes `text`, `json`, `sarif` or `github` (`gitlab` prints text, since verify has no findings). In JSON a failure names the examples file, the rule and the failing example (`example`: its `list`, `valid` or `invalid`, and its `index` from one), so a tool does not have to parse the sentence. A success has an empty `diagnostics` list and the summary.
 
 ## Worked example: a model drafts a rule
 
@@ -90,6 +90,7 @@ The first draft matches one argument only (`print($ARG)`), but an example has tw
       "severity": "error",
       "file": ".june/rules/rule-tests/NOPRINT-test.yml",
       "rule": "NOPRINT",
+      "example": { "list": "invalid", "index": 2 },
       "message": ".june/rules/rule-tests/NOPRINT-test.yml: rule NOPRINT invalid example #2 \"print(\\\"ready\\\", flush=True)\" is not reported by the rule. Fix: make the rule and its examples in rule-tests/NOPRINT-test.yml agree"
     }
   ],
@@ -97,7 +98,7 @@ The first draft matches one argument only (`print($ARG)`), but an example has tw
 }
 ```
 
-Exit code 2 and a diagnostic with `file`, `rule` and the example number tell the model exactly what to change: the pattern is too narrow for invalid example 2. It widens `print($ARG)` to `print($$$ARGS)` and runs again:
+Exit code 2 and a diagnostic with `file`, `rule` and `example` (the list and the example's number) tell the model exactly what to change: the pattern is too narrow for invalid example 2. It widens `print($ARG)` to `print($$$ARGS)` and runs again:
 
 ```text
 june: verified 1 rule, 3 examples with ast-grep 0.51.3

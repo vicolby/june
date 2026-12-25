@@ -1174,6 +1174,11 @@ func TestLoadFaultNamesTheExampleNumber(t *testing.T) {
 			t.Errorf("fault %d = %+v, want cause %q for rule LST01", i, f, want[i])
 		}
 	}
+	for i, list := range []string{"valid", "invalid"} {
+		if faults[i].ExampleList != list || faults[i].ExampleIndex != 2 {
+			t.Errorf("fault %d example = %q #%d, want %s #2", i, faults[i].ExampleList, faults[i].ExampleIndex, list)
+		}
+	}
 }
 
 func TestLoadNumbersWhitespaceDistinctAndRepeatedExamples(t *testing.T) {

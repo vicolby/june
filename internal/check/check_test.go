@@ -1322,7 +1322,13 @@ func TestVerifyJSONNamesTheFailingExamplesFileAndRule(t *testing.T) {
 		t.Fatalf("Verify = %d, %v, want 2", res.Exit, err)
 	}
 	var doc struct {
-		Diagnostics []struct{ Kind, Severity, File, Rule, Message string }
+		Diagnostics []struct {
+			Kind, Severity, File, Rule, Message string
+			Example                             *struct {
+				List  string
+				Index int
+			}
+		}
 	}
 	if err := json.Unmarshal(res.Out, &doc); err != nil || len(doc.Diagnostics) != 1 {
 		t.Fatalf("Out = %s, %v, want one diagnostic", res.Out, err)
@@ -1330,6 +1336,9 @@ func TestVerifyJSONNamesTheFailingExamplesFileAndRule(t *testing.T) {
 	d := doc.Diagnostics[0]
 	if d.Kind != "failure" || d.Severity != "error" || d.File != "mine/rule-tests/LST01-test.yml" || d.Rule != "LST01" || !strings.Contains(d.Message, "valid example #1") {
 		t.Errorf("diagnostic = %+v", d)
+	}
+	if d.Example == nil || d.Example.List != "valid" || d.Example.Index != 1 {
+		t.Errorf("example = %+v, want the valid list, number 1", d.Example)
 	}
 	ok, err := check.Verify(context.Background(), tree(t, nil), check.VerifyRequest{Format: diag.JSON})
 	if err != nil || ok.Exit != 0 || !strings.Contains(string(ok.Out), `"diagnostics": []`) || !strings.Contains(string(ok.Out), "june: verified") {

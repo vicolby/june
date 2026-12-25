@@ -52,6 +52,10 @@ func jsonReport(sorted []Diagnostic, summary string) []byte {
 		Message  string `json:"message"`
 		Note     string `json:"note,omitempty"`
 		URL      string `json:"url,omitempty"`
+		Example  *struct {
+			List  string `json:"list"`
+			Index int    `json:"index"`
+		} `json:"example,omitempty"`
 	}
 	list := []entry{}
 	for _, d := range sorted {
@@ -60,6 +64,12 @@ func jsonReport(sorted []Diagnostic, summary string) []byte {
 			e.File, e.Line, e.Column, e.Rule = d.File, d.Line, d.Col, d.Code
 		} else {
 			e.File, e.Rule = d.File, d.Code // a failure names its file and rule only when it concerns them, as a failing example does
+		}
+		if d.ExampleIndex > 0 {
+			e.Example = &struct {
+				List  string `json:"list"`
+				Index int    `json:"index"`
+			}{d.ExampleList, d.ExampleIndex}
 		}
 		list = append(list, e)
 	}
