@@ -120,6 +120,10 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
+		var unreadable *rules.ReadError
+		if errors.As(err, &unreadable) {
+			return refuse(req, "changed file "+unreadable.File+" cannot be read. Fix: check its permissions"), nil
+		}
 		return refuse(req, "ast-grep failed while scanning ("+err.Error()+"). Fix: run ast-grep scan on the changed files to see why"), nil
 	}
 
