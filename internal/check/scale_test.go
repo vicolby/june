@@ -40,13 +40,13 @@ func countingAstGrep(t *testing.T) func() []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
+	bin := gitOnlyPath(t)
 	log := filepath.Join(t.TempDir(), "calls")
 	write(t, filepath.Join(bin, "ast-grep"), "#!/bin/sh\necho \"$1\" >> '"+log+"'\nexec '"+real+"' \"$@\"\n")
 	if err := os.Chmod(filepath.Join(bin, "ast-grep"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", bin)
 	return func() []string {
 		b, err := os.ReadFile(log)
 		if err != nil && !os.IsNotExist(err) {

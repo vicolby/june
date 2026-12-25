@@ -783,7 +783,7 @@ func countingAstGrep(t *testing.T) string {
 	if err := os.Chmod(filepath.Join(bin, "ast-grep"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", bin)
 	return log
 }
 
