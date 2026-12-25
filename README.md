@@ -126,7 +126,7 @@ Without `--base` or `--changed-lines`, june infers the base, first hit wins: pre
 
 june defaults to UTF-8 and honors a PEP 263 coding declaration (e.g. `# -*- coding: latin-1 -*-`) on the first line, or the second when the first is blank or comment-only. Supported encodings are `utf-8`, `latin-1`, `ascii` and `cp1252`; transcoding preserves line numbers.
 
-Unsupported declarations, invalid bytes for the selected encoding, a conflicting UTF-8 byte order mark, NUL bytes, or a bare carriage return cause the file to be skipped. In text output, june prints `file:1:1: ENCODING file not scanned: <reason>` as a warning; the summary counts each skipped file as a warning and includes `N files skipped, not readable as text` (`1 file` for a single skip). Other files are still judged, and a skipped file never changes the exit code.
+Unsupported declarations, invalid bytes for the selected encoding, a conflicting UTF-8 byte order mark, NUL bytes, or a bare carriage return cause the file to be skipped. In text output, june prints `file:1:1: june/encoding file not scanned: <reason>` as a warning; the summary counts each skipped file as a warning and includes `N files skipped, not readable as text` (`1 file` for a single skip). Other files are still judged, and a skipped file never changes the exit code.
 
 If a changed Python file cannot be read during scanning, june stops with exit 2 and reports `june: error: changed file X cannot be read. Fix: check its permissions`, where `X` is the file's path relative to the working directory.
 
@@ -136,7 +136,7 @@ Notes and warnings never change the exit code. Coverage notes appear in the summ
 
 - **Nothing checked.** When no changed `.py` file remains in scope, the summary includes `note: no changed Python files found`. If you expected some, check `--base` and the checkout (a `pull_request_target` checkout, say, has no diff).
 - **Paths left out.** In git-derived scope, changed `.py` paths that are symlinks or submodules are not read; the summary counts them as `N changed .py paths skipped, not regular files (symlink or submodule)`. A local run also counts changed paths absent from a sparse checkout as `N changed .py paths skipped, absent from sparse checkout`. Counts use `path` for a single skip. For unreadable text, see [Source encoding](#source-encoding).
-- **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: PARSE ...` as a warning, at most once per file, because rules matched only what the parser recovered there. Fix the syntax error.
+- **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: june/parse ...` as a warning, at most once per file, because rules matched only what the parser recovered there. Fix the syntax error.
 
 ## Rules
 
@@ -144,7 +144,7 @@ june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules
 
 Every rule has `valid` and `invalid` examples in `rule-tests/`. A normal run verifies the rules it loads first; run `june verify --rules DIR` in the CI of a repo that keeps its own rules. To write one, start from `june new RULE` and see [Writing rules](docs/writing-rules.md).
 
-A rule's optional `note` and `url` print under each of its findings and travel into the JSON, SARIF, GitHub and GitLab output. Rules can share utility rules kept in a `utils/` directory beside the rule files. `june verify --rule ID` checks one rule's examples, and `--format json` makes a failing example machine-readable, with the examples file, the rule and the example's number. The rule ID `june-parse-error` is reserved for the built-in syntax-error scan; user rules with that ID, ignoring case, are refused.
+A rule's optional `note` and `url` print under each of its findings and travel into the JSON, SARIF, GitHub and GitLab output. Rules can share utility rules kept in a `utils/` directory beside the rule files. `june verify --rule ID` checks one rule's examples, and `--format json` makes a failing example machine-readable, with the examples file, the rule and the example's number. The rule ID namespace `june` is reserved: a rule whose ID starts with `june`, in any case, is refused when rules load, and `june new` refuses it too. june reports its own diagnostics under codes in that namespace, so they never collide with your rule IDs and cannot be opted out of. Their stable codes and report fields are defined in [Compatibility](COMPATIBILITY.md#rule-ids-stable), and their JSON kinds in the [output contract](COMPATIBILITY.md#output-formats).
 
 A rule can scope itself with ast-grep's `files:` and `ignores:`, matched against the path relative to the working directory. If a file cannot be staged at its original path, a run using path-scoped rules exits 2. `june verify` refuses unsupported rule keys (such as `fix` or `labels`), naming the key, and reports bad globs against the offending rule file.
 
@@ -206,7 +206,7 @@ def tag(items, cache={}):  # june: ignore[MY001] cache is shared on purpose
 
 june considers only the first `june:` marker in each Python comment; text in string literals is not an opt-out. The marker can follow another comment segment, as in `# noqa: E501  # june: ignore[MY001] reason`. On a touched line, a marker without its own `#`, such as `# type: ignore june: ignore[MY001] reason`, warns and suppresses nothing, even when there is no finding. Name exactly one loaded rule and give a nonblank reason after the `]`.
 
-An opt-out covers exactly one finding: if a line has several findings of that rule, it suppresses none of them and says so. Fix a violation or split the line. The same suppression limit applies to untouched lines listed with `--legacy`. A malformed comment suppresses nothing and says why. Every opt-out on a touched line is printed and counted in the summary; opt-outs on untouched lines stay silent.
+An opt-out covers exactly one finding: if a line has several findings of that rule, it suppresses none of them and says so. Fix a violation or split the line. The same suppression limit applies to untouched lines listed with `--legacy`. A malformed comment suppresses nothing and says why, under the code `june/opt-out`. Every opt-out on a touched line is printed and counted in the summary; opt-outs on untouched lines stay silent.
 
 ## CI
 

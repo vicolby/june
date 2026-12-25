@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 )
 
 // ruleIDSyntax is the shape of a rule id june scaffolds: it is safe as a filename.
@@ -36,8 +35,9 @@ func Scaffold(dir, id string) ([]string, *Fault) {
 	case !ruleIDSyntax.MatchString(id):
 		f := general(fmt.Sprintf("%q is not a usable rule id", id), "use letters, digits, - and _, starting with a letter or digit, such as MY001")
 		return nil, &f
-	case strings.EqualFold(id, parseErrorID):
-		f := general(fmt.Sprintf("the rule id %s is reserved", id), "choose another id")
+	case Reserved(id):
+		f := reservedFault(id)
+		f.Dir = NoDir
 		return nil, &f
 	}
 	if info, err := os.Stat(dir); err == nil && !info.IsDir() {

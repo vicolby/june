@@ -19,6 +19,13 @@ import (
 
 const defaultRules = ".june/rules"
 
+// june's own diagnostic codes. They sit in the namespace rules.Reserved keeps from rule ids, so a user's rule can never share one.
+const (
+	codeEncoding = "june/encoding" // a file was not scanned because it is not readable as text
+	codeParse    = "june/parse"    // a touched line sits in a syntax error, so rules saw less than it seems
+	codeOptOut   = "june/opt-out"  // an opt-out comment is malformed and suppresses nothing
+)
+
 // Env is a snapshot of the caller's environment; nothing here reads ambient state.
 type Env struct {
 	Dir  string
@@ -135,7 +142,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	for _, s := range scanned.Skipped {
 		skipped[s.File] = true
 		warns++
-		ds = append(ds, diag.Diagnostic{File: s.File, Line: 1, Col: 1, Code: "ENCODING", Sev: diag.Warning, Kind: diag.Finding,
+		ds = append(ds, diag.Diagnostic{File: s.File, Line: 1, Col: 1, Code: codeEncoding, Sev: diag.Warning, Kind: diag.Notice,
 			Msg: "file not scanned: " + s.Reason + ". Fix: add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8"})
 	}
 	exit := 0
@@ -163,7 +170,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		s := site{path, o.Line, o.Rule}
 		switch {
 		case o.Problem != "":
-			d.Code = "OPTOUT"
+			d.Code = codeOptOut
 			d.Msg = "malformed opt-out suppresses nothing: " + o.Problem
 		case found[s] == 1:
 			optedOut[s] = true
@@ -207,7 +214,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		}
 		warned[pe.File] = true
 		warns++
-		ds = append(ds, diag.Diagnostic{File: pe.File, Line: line, Col: 1, Code: "PARSE", Sev: diag.Warning, Kind: diag.Finding,
+		ds = append(ds, diag.Diagnostic{File: pe.File, Line: line, Col: 1, Code: codeParse, Sev: diag.Warning, Kind: diag.Notice,
 			Msg: "a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again"})
 	}
 	lines := 0
@@ -235,7 +242,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 			}
 		}
 		warns++
-		ds = append(ds, diag.Diagnostic{Kind: diag.Failure, Sev: diag.Warning,
+		ds = append(ds, diag.Diagnostic{Kind: diag.Notice, Sev: diag.Warning,
 			Msg: "this pull request judged 0 changed lines. Fix: if it changes Python files, check that the checkout is the change under review (pull_request_target checks out the base branch by default)"})
 	}
 	sum := summary(errs, warns, optOutCount, checked, lines)

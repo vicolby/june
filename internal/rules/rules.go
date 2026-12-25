@@ -139,7 +139,22 @@ type ParseError struct {
 	From, To int
 }
 
-// parseErrorID names the built-in rule that finds syntax errors. A user rule cannot take it.
+// reservedPrefix starts every id june keeps for itself, compared ignoring case. Its own diagnostics, such as june/encoding,
+// are reported under codes in this namespace, so a rule of the user's can never be mistaken for them.
+const reservedPrefix = "june"
+
+// Reserved reports whether id is in june's namespace: it starts with june, ignoring case. No rule can take such an id.
+func Reserved(id string) bool {
+	return len(id) >= len(reservedPrefix) && strings.EqualFold(id[:len(reservedPrefix)], reservedPrefix)
+}
+
+// reservedFault refuses a rule or scaffold id in june's namespace.
+func reservedFault(id string) Fault {
+	return Fault{Rule: id, Cause: fmt.Sprintf("the rule id %s is reserved: ids starting with june, in any case, belong to june", id),
+		Fix: "rename the rule so its id does not start with june"}
+}
+
+// parseErrorID names the built-in rule that finds syntax errors. It is in the reserved namespace, so a user rule cannot take it.
 const parseErrorID = "june-parse-error"
 
 const parseErrorRule = "id: " + parseErrorID + "\nlanguage: python\nseverity: hint\nmessage: syntax error\nrule:\n  kind: ERROR\n"
@@ -261,10 +276,6 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 				continue
 			}
 			here := Place{Dir: i, Path: name}
-			if strings.EqualFold(e.id, parseErrorID) {
-				faults = append(faults, Fault{Dir: i, Path: name, Rule: e.id, Cause: fmt.Sprintf("the rule id %s is reserved", e.id), Fix: "rename the rule"})
-				continue
-			}
 			places[e.id] = here
 			e.place = here
 			entries = append(entries, e)
@@ -778,6 +789,11 @@ func readRule(dir, name string) (entry, []Fault) {
 	}
 	if doc.ID == "" {
 		return entry{}, []Fault{{Path: name, Cause: "the rule has no id", Fix: "add an id such as MY001"}}
+	}
+	if Reserved(doc.ID) {
+		f := reservedFault(doc.ID)
+		f.Path = name
+		return entry{}, []Fault{f}
 	}
 	if doc.ID == "." || doc.ID == ".." || strings.ContainsAny(doc.ID, "/\\") {
 		return entry{}, []Fault{{Path: name, Cause: "the rule id is not a filename", Fix: "use a rule id without path separators"}}

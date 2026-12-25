@@ -30,13 +30,13 @@ Rule and scope refusals omit the summary and may report multiple failures. Text 
 
 ## Output formats
 
-- **`json` (Stable).** One document: `version` (an integer, `1`), `diagnostics`, `summary`. Each diagnostic has `kind` (`finding`, `opt-out`, `legacy`, `failure`), `severity`, `message` and, when they apply, `file`, `line`, `column`, `rule`, `note`, `url`. Fields are only added, never renamed or removed, within a `version`; a breaking change raises `version`. Consumers must ignore unknown fields.
+- **`json` (Stable).** One document: `version` (an integer, `1`), `diagnostics`, `summary`. Each diagnostic has `kind` (`finding`, `opt-out`, `legacy`, `failure`, `notice`), `severity`, `message` and, when they apply, `file`, `line`, `column`, `rule`, `note`, `url`. A `finding` is a rule's match; a `notice` is june's own coverage note and never a rule's finding: a file not scanned (`rule` is `june/encoding`), a touched line in a syntax error (`june/parse`), or a pull request that judged 0 changed lines (no file or rule). A notice never changes the exit code. Fields and `kind` values are only added, never renamed or removed, within a `version`; a breaking change raises `version`. Consumers must ignore unknown fields and unknown `kind` values.
 - **`gitlab` Code Quality report (Stable).** `gl-code-quality-report.json` in the working directory: a JSON array of `description`, `check_name` (the rule id), `fingerprint`, `severity` and `location.path` plus `location.lines.begin`. Severity is `major` for an error, `minor` for a warning and `info` for an opt-out. The fingerprint hashes the file, rule, message and the finding's ordinal among identical ones, so it survives edits that only move a finding to another line and GitLab can match it between pipelines. `content.body` carries a rule's `note` and `url` and may be reworded.
 - **`sarif`.** SARIF 2.1.0 with `ruleId`, `level`, a location and `partialFingerprints`. The SARIF schema is stable; which notes and help text june adds around it is not.
-- **`github`.** `::error`, `::warning` and `::notice` workflow commands followed by the plain text output. Located diagnostics have `file`, `line`, `col` and `title` (the rule id); failures have only `title=june`. A job summary table is appended when `GITHUB_STEP_SUMMARY` is set. The command syntax is GitHub's; the table layout can change.
+- **`github`.** `::error`, `::warning` and `::notice` workflow commands followed by the plain text output. Located diagnostics have `file`, `line`, `col` and `title` (the rule id); failures and notices without a file have only `title=june`. A job summary table is appended when `GITHUB_STEP_SUMMARY` is set. The command syntax is GitHub's; the table layout can change.
 - **`text`.** `path:line:col: RULE message`, one per finding, sorted, with optional indented rule details. It is meant for people. Parse `json` instead.
 
-The GitLab report includes findings and opt-outs, not legacy matches or failures. A clean check writes an empty array; a refusal or `june verify` writes no report. Text, JSON and GitLab paths are relative to the working directory; GitHub annotations and SARIF use repository-root paths when the root is known.
+The GitLab report includes findings, opt-outs and notices that have a file, not legacy matches, failures or notices without a file. A clean check writes an empty array; a refusal or `june verify` writes no report. Text, JSON and GitLab paths are relative to the working directory; GitHub annotations and SARIF use repository-root paths when the root is known.
 
 Output is sorted and carries no clock and no ANSI, so the same input gives the same bytes.
 
@@ -67,7 +67,7 @@ The supported rule keys (`usedKeys`) and example fields (`exampleDoc`) are defin
 
 ## Rule ids (Stable)
 
-A rule id is the contract between a rule file, its sidecar, an opt-out comment, a finding and a report. june never renames one and never reuses one for a different meaning. Ids must be unique ignoring case. The `june new` id syntax is documented in [Writing rules](docs/writing-rules.md#scaffold); the reserved syntax-error rule id is documented in the [README](README.md#rules). Ids in your rules directory are yours: renaming one breaks the opt-outs and the report fingerprints that name it, so retire an id instead of reusing it.
+A rule id is the contract between a rule file, its sidecar, an opt-out comment, a finding and a report. june never renames one and never reuses one for a different meaning. Ids must be unique ignoring case. The reserved namespace follows the [README](README.md#rules). june's own codes are `june/encoding`, `june/parse` and `june/opt-out`; they are Stable and appear wherever a rule id does (`rule` in JSON, `check_name` in GitLab, `ruleId` in SARIF, the annotation `title` in GitHub). New codes may be added in that namespace in a minor release. The `june new` id syntax is documented in [Writing rules](docs/writing-rules.md#scaffold). Ids in your rules directory are yours: renaming one breaks the opt-outs and the report fingerprints that name it, so retire an id instead of reusing it.
 
 ## Opt-outs (Stable)
 
