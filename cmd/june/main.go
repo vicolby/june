@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -67,7 +68,7 @@ const usage = `usage:
 
 PATH narrows the check to those files and directories, relative to the working directory. Paths must match the repository spelling; case and symlinks are not normalized. An absolute path is refused.
 .june/rules and .june/config.yml are found at the repository root, or in the working directory outside git.
-Flags must precede paths.
+Flags must precede paths. A first argument made of lowercase letters and dashes is a command name, so write ./name for a path like that. Flags take one or two dashes alike.
 
 flags:
   --base REF            judge lines changed since the merge base of REF and HEAD
@@ -119,6 +120,11 @@ flags:
   --help, -h     print this help
 `
 
+// bareWord matches a first argument that could name a future command: lowercase letters and dashes only.
+// The known commands are dispatched before it is tried, so a path named like a command is spelled ./name.
+// Every other bare word is reserved, so adding a command later never changes what an existing invocation means.
+var bareWord = regexp.MustCompile(`^[a-z][a-z-]*$`)
+
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, env check.Env) int {
 	if len(args) > 0 && args[0] == "verify" {
 		return verify(ctx, args[1:], stdout, stderr, env)
@@ -128,6 +134,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if len(args) > 0 && args[0] == "new" {
 		return newRule(ctx, args[1:], stdout, stderr, env)
+	}
+	if len(args) > 0 && bareWord.MatchString(args[0]) {
+		return usageError(stderr, fmt.Sprintf("unknown command %s; to check a path named %s, write ./%s", args[0], args[0], args[0]))
 	}
 	fs := flag.NewFlagSet("june", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -154,6 +163,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if *showVersion {
+		if len(args) > 1 {
+			return usageError(stderr, "--version takes no other argument")
+		}
 		line := check.ASTGrep(ctx)
 		if err := ctx.Err(); err != nil {
 			return finish(env.Dir, stdout, stderr, check.Result{}, err)
@@ -162,6 +174,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	}
 
+	if *base != "" && *changedLines != "" {
+		return usageError(stderr, "--base and --changed-lines are exclusive")
+	}
 	req := check.Request{Rules: rulesDirs, Exclude: excludes, Paths: paths, Base: *base, Legacy: *legacy, IgnoreSpace: *ignoreSpace}
 	if *format != "" {
 		f, ok := diag.ParseFormat(*format)

@@ -95,17 +95,20 @@ june --help | -h
 
 | Flag | Meaning |
 | --- | --- |
-| `PATH` | Narrow the check to these files and directories, relative to the working directory. Paths must match the repository spelling; case and symlinks are not normalized. Paths left out by narrowing are not counted as excluded. An absolute path, a path that does not exist, or a path that lies outside the working directory exits 2. Flags must precede paths; prefix paths starting with `-` with `./`. |
+| `PATH` | Narrow the check to these files and directories, relative to the working directory. Paths must match the repository spelling; case and symlinks are not normalized. Paths left out by narrowing are not counted as excluded. An absolute path, a path that does not exist, or a path that lies outside the working directory exits 2. Flags must precede paths; prefix paths starting with `-` with `./`. A first argument made only of lowercase letters and dashes (`src`, `review`) is read as a command name and refused with `unknown command X; to check a path named X, write ./X`; `./src` and any path with a `.` or `/` are paths. |
 | `--rules DIR` | Rules directory, relative to the working directory; repeatable for checks and `verify`; `new` takes one. Default: `rules` in `.june/config.yml`, else `.june/rules`. |
 | `--ci PROVIDER` | With `june init`: write `github` (default) or `gitlab` CI configuration. |
-| `--base REF` | Judge lines changed since the merge base of `REF` and `HEAD`. |
+| `--base REF` | Judge lines changed since the merge base of `REF` and `HEAD`. Exclusive with `--changed-lines`: giving both exits 2. |
 | `--changed-lines FILE` | Judge lines listed in `FILE`, one `path:7` or `path:7-12` per line; `-` reads stdin. |
 | `--format FORMAT` | `text`, `json`, `sarif`, `github` or `gitlab`. Default: `github` under GitHub Actions, `gitlab` under GitLab CI, else `text`. `june verify` takes it too. |
 | `--rule ID` | With `june verify`: check the examples of that one rule only. |
 | `--exclude GLOB` | Keep paths out of the check, repeatable. Adds to `exclude` in `.june/config.yml`. |
 | `--legacy` | Also list violations on untouched lines, as information only. |
 | `--ignore-whitespace` | Do not count a line as touched when only its whitespace changed, like `git diff -w`. Strict by default. Not valid with `--changed-lines`. |
+| `--version` | Print the june and ast-grep versions. It takes no other argument: any other flag or path with it exits 2. |
 | `--help`, `-h` | Print usage and flags to stdout and exit 0. |
+
+Long flags take one or two dashes alike: `-base main` is `--base main`. Both spellings are supported. The commands `init`, `verify` and `new` are the only command names; every other bare lowercase first word, `review` included, is reserved for future commands.
 
 Use a full-history git checkout.
 

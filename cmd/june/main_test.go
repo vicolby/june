@@ -1181,3 +1181,49 @@ func TestInitCleansUpAfterWriteFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestBareFirstWordsAreReservedForCommands(t *testing.T) {
+	env := project(t)
+	if err := os.MkdirAll(filepath.Join(env.Dir, "review"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"review", "src", "some-command"} {
+		code, stdout, stderr := runArgs(t, env, word)
+		want := "unknown command " + word + "; to check a path named " + word + ", write ./" + word
+		if code != 2 || stdout != "" || !strings.Contains(stderr, want) {
+			t.Errorf("%s: exit = %d, stdout = %q, stderr = %q", word, code, stdout, stderr)
+		}
+	}
+	// Paths with a dot, a slash or a flag before them are not command names.
+	for _, args := range [][]string{{"./review"}, {"app.py"}, {"--format", "text", "app.py"}, {"."}} {
+		if _, _, stderr := runArgs(t, env, args...); strings.Contains(stderr, "unknown command") {
+			t.Errorf("%v: refused as a command: %q", args, stderr)
+		}
+	}
+}
+
+func TestBaseAndChangedLinesAreExclusive(t *testing.T) {
+	code, stdout, stderr := runArgs(t, project(t), "--base", "main", "--changed-lines", "-")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "--base and --changed-lines are exclusive") {
+		t.Errorf("exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestVersionTakesNoOtherArgument(t *testing.T) {
+	for _, args := range [][]string{{"--version", "--format", "bogus"}, {"--version", "app.py"}, {"--format", "text", "--version"}} {
+		code, stdout, stderr := runArgs(t, project(t), args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "--version takes no other argument") {
+			t.Errorf("%v: exit = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+}
+
+func TestSingleDashLongFlagsEqualDoubleDash(t *testing.T) {
+	env := project(t)
+	for _, flag := range []string{"-changed-lines", "--changed-lines"} {
+		code, stdout, stderr := runArgs(t, env, flag, "/nonexistent-changed-lines")
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "the changed-lines file cannot be read") {
+			t.Errorf("%s: exit = %d, stdout = %q, stderr = %q", flag, code, stdout, stderr)
+		}
+	}
+}
