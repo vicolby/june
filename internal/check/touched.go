@@ -14,7 +14,7 @@ import (
 
 type span struct{ from, to int }
 
-// touchedSet is the lines a change added or edited, by slash-separated path relative to the tree root.
+// touchedSet is the lines a change added or edited, by slash-separated path relative to the working directory.
 type touchedSet map[string][]span
 
 func (t touchedSet) has(file string, line int) bool {
@@ -67,9 +67,11 @@ func (t touchedSet) lineCount(file string) int {
 
 const listFix = "write one path:7 or path:7-12 per line, with paths relative to the repository root"
 
-// readTouched parses the supplied list.
+// readTouched parses the supplied list, whose paths are relative to the repository root.
+// prefix is the working directory's path under that root, with a trailing slash, "" at the root or outside git.
+// Lines outside the working directory are left out, as a git change outside it is.
 // The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-func readTouched(env Env, r io.Reader, skip *excluder) (touchedSet, *string) {
+func readTouched(env Env, r io.Reader, prefix string, skip *excluder) (touchedSet, *string) {
 	fail := func(format string, a ...any) (touchedSet, *string) {
 		msg := fmt.Sprintf(format, a...)
 		return nil, &msg
@@ -85,7 +87,9 @@ func readTouched(env Env, r io.Reader, skip *excluder) (touchedSet, *string) {
 		if err != nil {
 			return fail("changed-lines line %d is not valid: %v. Fix: %s", n, err, listFix)
 		}
-		set[file] = append(set[file], sp)
+		if rel, ok := strings.CutPrefix(file, prefix); ok {
+			set[rel] = append(set[rel], sp)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return fail("the changed-lines list cannot be read. Fix: %s", listFix)
@@ -95,7 +99,7 @@ func readTouched(env Env, r io.Reader, skip *excluder) (touchedSet, *string) {
 			continue
 		}
 		if !fileExists(env.Dir, f) {
-			return fail("changed-lines names %s, which is not a file in the tree. Fix: regenerate the list from the current tree", f)
+			return fail("changed-lines names %s, which is not a file in the tree. Fix: regenerate the list from the current tree", prefix+f)
 		}
 	}
 	return set, nil

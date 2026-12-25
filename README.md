@@ -99,7 +99,7 @@ june --help | -h
 | `--rules DIR` | Rules directory, relative to the working directory; repeatable for checks and `verify`; `new` takes one. Default: `rules` in `.june/config.yml`, else `.june/rules`. |
 | `--ci PROVIDER` | With `june init`: write `github` (default) or `gitlab` CI configuration. |
 | `--base REF` | Judge lines changed since the merge base of `REF` and `HEAD`. Exclusive with `--changed-lines`: giving both exits 2. |
-| `--changed-lines FILE` | Judge lines listed in `FILE`, one `path:7` or `path:7-12` per line; `-` reads stdin. |
+| `--changed-lines FILE` | Judge lines listed in `FILE`, one `path:7` or `path:7-12` per line; `-` reads stdin. Paths are relative to the repository root, as `git diff --name-only` prints them, wherever june runs; from a subdirectory, entries outside it are not part of the check. Outside git they are relative to the working directory. |
 | `--format FORMAT` | `text`, `json`, `sarif`, `github` or `gitlab`. Default: `github` under GitHub Actions, `gitlab` under GitLab CI, else `text`. `june verify` takes it too. |
 | `--rule ID` | With `june verify`: check the examples of that one rule only. |
 | `--exclude GLOB` | Keep paths out of the check, repeatable. Adds to `exclude` in `.june/config.yml`. |
@@ -117,7 +117,7 @@ june --rules path/to/rules --base main
 june src/api tests/test_api.py   # only those paths
 ```
 
-`.june/rules` and `.june/config.yml` are found at the repository root, so a run from `svc/` uses the same rules as one from the root. Outside git they resolve from the working directory. Finding paths stay relative to the working directory, except GitHub annotations and SARIF, which use repository-root paths when the root is known.
+`.june/rules` and `.june/config.yml` are found at the repository root, so a run from `svc/` uses the same rules as one from the root. Outside git they resolve from the working directory. The repository root is the one path base for what decides a verdict and for a report's identity: a rule's `files:` and `ignores:`, `--changed-lines`, the GitLab report paths and every fingerprint. The same change and rules give the same exit code, findings and fingerprints from any directory in the repository. Text and JSON `file` paths stay relative to the working directory, for people; GitHub annotations, the GitLab report and SARIF use repository-root paths. Outside git the working directory is the root.
 
 ### Setting up
 
@@ -149,7 +149,7 @@ Every rule has `valid` and `invalid` examples in `rule-tests/`. A normal run ver
 
 A rule's optional `note` and `url` print under each of its findings and travel into the JSON, SARIF, GitHub and GitLab output. Rules can share utility rules kept in a `utils/` directory beside the rule files. `june verify --rule ID` checks one rule's examples, and `--format json` makes a failing example machine-readable, with the examples file, the rule and the example's number. The rule ID namespace `june` is reserved: a rule whose ID starts with `june`, in any case, is refused when rules load, and `june new` refuses it too. june reports its own diagnostics under codes in that namespace, so they never collide with your rule IDs and cannot be opted out of. Their stable codes and report fields are defined in [Compatibility](COMPATIBILITY.md#rule-ids-stable), and their JSON kinds in the [output contract](COMPATIBILITY.md#output-formats).
 
-A rule can scope itself with ast-grep's `files:` and `ignores:`, matched against the path relative to the working directory. If a file cannot be staged at its original path, a run using path-scoped rules exits 2. `june verify` refuses unsupported rule keys (such as `fix` or `labels`), naming the key, and reports bad globs against the offending rule file.
+A rule can scope itself with ast-grep's `files:` and `ignores:`, matched against the path relative to the repository root, wherever june runs, so `files: ['svc/**']` scopes the same files from `svc/` as from the root. Outside git the working directory is the root. If a file cannot be staged at its original path, a run using path-scoped rules exits 2. `june verify` refuses unsupported rule keys (such as `fix` or `labels`), naming the key, and reports bad globs against the offending rule file.
 
 ### From guideline to rule
 

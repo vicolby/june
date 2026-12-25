@@ -682,14 +682,14 @@ func TestLoadWithoutDirectoriesIsAFault(t *testing.T) {
 // so a test reads like the files it wrote. A skipped file is named by that same path.
 func scanFiles(ctx context.Context, rs *rules.RuleSet, files ...string) (rules.Scanned, error) {
 	if len(files) == 0 {
-		return rs.Scan(ctx, "", nil)
+		return rs.Scan(ctx, "", "", nil)
 	}
 	root := filepath.Dir(files[0])
 	rel := make([]string, len(files))
 	for i, f := range files {
 		rel[i] = filepath.Base(f)
 	}
-	got, err := rs.Scan(ctx, root, rel)
+	got, err := rs.Scan(ctx, root, "", rel)
 	for i := range got.Matches {
 		got.Matches[i].File = filepath.Join(root, got.Matches[i].File)
 	}
@@ -737,7 +737,7 @@ func TestScanRuleSetsBeyondArgvLimits(t *testing.T) {
 			}
 			dir := t.TempDir()
 			write(t, filepath.Join(dir, "app.py"), "target_007()\nother()\ntarget_269()\n")
-			got, err := rs.Scan(context.Background(), dir, []string{"app.py"})
+			got, err := rs.Scan(context.Background(), dir, "", []string{"app.py"})
 			if err != nil {
 				t.Fatalf("Scan: %v", err)
 			}
@@ -765,7 +765,7 @@ func TestScanErrorCarriesAstGrepReason(t *testing.T) {
 	rs := loadGood(t)
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "app.py"), "x = []\n")
-	_, err = rs.Scan(context.Background(), dir, []string{"app.py"})
+	_, err = rs.Scan(context.Background(), dir, "", []string{"app.py"})
 	if err == nil || !strings.Contains(err.Error(), "ast-grep could not complete the scan: Error: boom at") || strings.Contains(err.Error(), "second line") {
 		t.Fatalf("Scan error = %v, want ast-grep's first stderr line only", err)
 	}
@@ -810,7 +810,7 @@ func TestScanThreeThousandFilesIsOneScanAndOneRun(t *testing.T) {
 		write(t, filepath.Join(dir, files[i]), "x = []\ny = 1  # june: ignore[LST01] kept\n")
 	}
 	ctx := context.Background()
-	got, err := rs.Scan(ctx, dir, files)
+	got, err := rs.Scan(ctx, dir, "", files)
 	if err != nil {
 		t.Fatalf("scanning %d files: %v", len(files), err)
 	}
@@ -849,7 +849,7 @@ func TestScanStagesEveryPathFaithfully(t *testing.T) {
 		}
 		write(t, filepath.Join(dir, n), "x = []\n")
 	}
-	got, err := rs.Scan(context.Background(), dir, names)
+	got, err := rs.Scan(context.Background(), dir, "", names)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -871,7 +871,7 @@ func TestScanRefusesPathsOutsideRoot(t *testing.T) {
 	}
 	write(t, filepath.Join(outer, "escape.py"), "x = []\n")
 	for _, f := range []string{"../escape.py", filepath.Join(outer, "escape.py")} {
-		if got, err := rs.Scan(context.Background(), root, []string{f}); err == nil || len(got.Matches) != 0 {
+		if got, err := rs.Scan(context.Background(), root, "", []string{f}); err == nil || len(got.Matches) != 0 {
 			t.Errorf("Scan(%q) = %+v, %v, want a refusal", f, got, err)
 		}
 	}
@@ -897,7 +897,7 @@ func TestScanAppliesRulePathFilters(t *testing.T) {
 		}
 		write(t, filepath.Join(src, f), "x = [1]\n")
 	}
-	got, err := rs.Scan(context.Background(), src, files)
+	got, err := rs.Scan(context.Background(), src, "", files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -957,10 +957,10 @@ func TestScanRefusesStandInPathsForScopedRules(t *testing.T) {
 	}
 	write(t, filepath.Join(src, "sgconfig.yml", "x.py"), "x = [1]\n")
 	files := []string{"sgconfig.yml/x.py"}
-	if _, err := load("ignores: ['vendor/**']\n").Scan(context.Background(), src, files); err == nil {
+	if _, err := load("ignores: ['vendor/**']\n").Scan(context.Background(), src, "", files); err == nil {
 		t.Error("Scan with scoped rules: want a refusal")
 	}
-	if got, err := load("").Scan(context.Background(), src, files); err != nil || len(got.Matches) != 1 {
+	if got, err := load("").Scan(context.Background(), src, "", files); err != nil || len(got.Matches) != 1 {
 		t.Errorf("Scan with unscoped rules = %+v, %v, want one match", got.Matches, err)
 	}
 }
@@ -994,7 +994,7 @@ func TestScanReportsSyntaxErrorSpans(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "bad.py"), "x = 1\ndef broken(:\n    return (1,\n")
 	write(t, filepath.Join(dir, "ok.py"), "x = []\n")
-	got, err := rs.Scan(context.Background(), dir, []string{"bad.py", "ok.py"})
+	got, err := rs.Scan(context.Background(), dir, "", []string{"bad.py", "ok.py"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1039,7 +1039,7 @@ func TestScanCarriesNoteAndURLOfTheRule(t *testing.T) {
 	}
 	root := t.TempDir()
 	write(t, filepath.Join(root, "a.py"), "x = [1]\n")
-	got, err := rs.Scan(context.Background(), root, []string{"a.py"})
+	got, err := rs.Scan(context.Background(), root, "", []string{"a.py"})
 	if err != nil || len(got.Matches) != 1 {
 		t.Fatalf("Scan = %+v, %v, want one match", got, err)
 	}
@@ -1052,7 +1052,7 @@ func TestScanLeavesNoteAndURLEmptyWhenTheRuleHasNone(t *testing.T) {
 	rs := loadGood(t)
 	root := t.TempDir()
 	write(t, filepath.Join(root, "a.py"), "x = [1]\n")
-	got, err := rs.Scan(context.Background(), root, []string{"a.py"})
+	got, err := rs.Scan(context.Background(), root, "", []string{"a.py"})
 	if err != nil || len(got.Matches) != 1 || got.Matches[0].Note != "" || got.Matches[0].URL != "" {
 		t.Fatalf("Scan = %+v, %v, want one match without note or url", got, err)
 	}
@@ -1073,7 +1073,7 @@ func TestScanAcceptsOptionalMetadataStrings(t *testing.T) {
 			}
 			root := t.TempDir()
 			write(t, filepath.Join(root, "a.py"), "x = [1]\n")
-			got, err := rs.Scan(context.Background(), root, []string{"a.py"})
+			got, err := rs.Scan(context.Background(), root, "", []string{"a.py"})
 			if err != nil || len(got.Matches) != 1 {
 				t.Fatalf("Scan = %+v, %v, want one match", got, err)
 			}
@@ -1115,7 +1115,7 @@ func TestLoadRuleVerifiesOnlyTheNamedRule(t *testing.T) {
 	}
 	root := t.TempDir()
 	write(t, filepath.Join(root, "a.py"), "x = [1]\n")
-	if got, err := rs.Scan(context.Background(), root, []string{"a.py"}); err != nil || len(got.Matches) != 1 || got.Matches[0].Rule != "LST01" {
+	if got, err := rs.Scan(context.Background(), root, "", []string{"a.py"}); err != nil || len(got.Matches) != 1 || got.Matches[0].Rule != "LST01" {
 		t.Fatalf("Scan = %+v, %v, want only LST01", got, err)
 	}
 	_, faults = rules.LoadRule(context.Background(), "LST02", dir)
@@ -1244,7 +1244,7 @@ func TestLoadSharesUtilityRulesAcrossRules(t *testing.T) {
 	}
 	root := t.TempDir()
 	write(t, filepath.Join(root, "a.py"), "x = [1]\n")
-	got, err := rs.Scan(context.Background(), root, []string{"a.py"})
+	got, err := rs.Scan(context.Background(), root, "", []string{"a.py"})
 	if err != nil || len(got.Matches) != 2 {
 		t.Fatalf("Scan = %+v, %v, want one match per rule through the shared utility", got, err)
 	}
@@ -1313,7 +1313,7 @@ func TestScaffoldWritesARuleThatVerifies(t *testing.T) {
 			}
 			root := t.TempDir()
 			write(t, filepath.Join(root, "a.py"), "print(1)\n")
-			if got, err := rs.Scan(context.Background(), root, []string{"a.py"}); err != nil || len(got.Matches) != 1 {
+			if got, err := rs.Scan(context.Background(), root, "", []string{"a.py"}); err != nil || len(got.Matches) != 1 {
 				t.Errorf("Scan = %+v, %v, want the scaffolded rule to find print", got, err)
 			}
 		})

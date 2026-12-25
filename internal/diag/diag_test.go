@@ -765,3 +765,48 @@ func TestGitHubNoteLineSeparatorsPreserveLiteralEscapes(t *testing.T) {
 		})
 	}
 }
+
+func fingerprintsOf(t *testing.T, ds []diag.Diagnostic) []qualityEntry {
+	t.Helper()
+	_, files := diag.Render(ds, "", diag.GitLab)
+	var got []qualityEntry
+	if err := json.Unmarshal(files[0].Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// The report names the repository-root path, and the fingerprint hashes it instead of the working-directory path.
+func TestGitLabReportAndFingerprintUseTheRepositoryRootPath(t *testing.T) {
+	root := fingerprintsOf(t, []diag.Diagnostic{{File: "svc/app.py", Line: 2, Code: "PY012", Msg: "m", Authored: "m"}})
+	sub := fingerprintsOf(t, []diag.Diagnostic{{File: "app.py", Path: "svc/app.py", Line: 2, Code: "PY012", Msg: "m", Authored: "m"}})
+	if sub[0].Location.Path != "svc/app.py" || root[0].Location.Path != "svc/app.py" {
+		t.Errorf("paths = %q and %q, want svc/app.py", root[0].Location.Path, sub[0].Location.Path)
+	}
+	if root[0].Fingerprint != sub[0].Fingerprint {
+		t.Errorf("fingerprints differ with the working directory: %s vs %s", root[0].Fingerprint, sub[0].Fingerprint)
+	}
+}
+
+// Fingerprints hash what a person wrote and never june's own wording.
+func TestFingerprintIgnoresJunesOwnWording(t *testing.T) {
+	for name, tc := range map[string]struct{ a, b diag.Diagnostic }{
+		"opt-out": {
+			diag.Diagnostic{File: "a.py", Code: "PY012", Kind: diag.OptOut, Msg: "opt-out: legacy shim", Authored: "legacy shim"},
+			diag.Diagnostic{File: "a.py", Code: "PY012", Kind: diag.OptOut, Msg: "opt-out: legacy shim (suppresses nothing: no PY012 finding on this line)", Authored: "legacy shim"},
+		},
+		"built-in": {
+			diag.Diagnostic{File: "a.py", Code: "ENCODING", Kind: diag.Finding, Msg: "file not scanned: one wording"},
+			diag.Diagnostic{File: "a.py", Code: "ENCODING", Kind: diag.Finding, Msg: "file not scanned: another wording"},
+		},
+	} {
+		if a, b := fingerprintsOf(t, []diag.Diagnostic{tc.a}), fingerprintsOf(t, []diag.Diagnostic{tc.b}); a[0].Fingerprint != b[0].Fingerprint {
+			t.Errorf("%s: rewording june's text changed the fingerprint", name)
+		}
+	}
+	a := fingerprintsOf(t, []diag.Diagnostic{{File: "a.py", Code: "PY012", Msg: "one", Authored: "one"}})
+	b := fingerprintsOf(t, []diag.Diagnostic{{File: "a.py", Code: "PY012", Msg: "two", Authored: "two"}})
+	if a[0].Fingerprint == b[0].Fingerprint {
+		t.Errorf("a different rule message kept the fingerprint")
+	}
+}

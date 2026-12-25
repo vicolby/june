@@ -31,14 +31,24 @@ Rule and scope refusals omit the summary and may report multiple failures. Text 
 ## Output formats
 
 - **`json` (Stable).** One document: `version` (an integer, `1`), `diagnostics`, `summary`. Each diagnostic has `kind` (`finding`, `opt-out`, `legacy`, `failure`, `notice`), `severity`, `message` and, when they apply, `file`, `line`, `column`, `rule`, `note`, `url`. A `finding` is a rule's match; a `notice` is june's own coverage note and never a rule's finding: a file not scanned (`rule` is `june/encoding`), a touched line in a syntax error (`june/parse`), or a pull request that judged 0 changed lines (no file or rule). A notice never changes the exit code. Fields and `kind` values are only added, never renamed or removed, within a `version`; a breaking change raises `version`. Consumers must ignore unknown fields and unknown `kind` values.
-- **`gitlab` Code Quality report (Stable).** `gl-code-quality-report.json` in the working directory: a JSON array of `description`, `check_name` (the rule id), `fingerprint`, `severity` and `location.path` plus `location.lines.begin`. Severity is `major` for an error, `minor` for a warning and `info` for an opt-out. The fingerprint hashes the file, rule, message and the finding's ordinal among identical ones, so it survives edits that only move a finding to another line and GitLab can match it between pipelines. `content.body` carries a rule's `note` and `url` and may be reworded.
+- **`gitlab` Code Quality report (Stable).** `gl-code-quality-report.json` in the working directory: a JSON array of `description`, `check_name` (the rule id), `fingerprint`, `severity` and `location.path` plus `location.lines.begin`. Severity is `major` for an error, `minor` for a warning and `info` for an opt-out. The fingerprint hashes the repository-root path, the rule id, the text a person wrote (the rule's message, or an opt-out's reason) and the finding's ordinal among identical ones, so it survives edits that only move a finding to another line and GitLab can match it between pipelines. It never hashes june's own wording, so rewording a june message does not change it, and it does not depend on the working directory. SARIF `partialFingerprints` carry the same value. `content.body` carries a rule's `note` and `url` and may be reworded.
 - **`sarif`.** SARIF 2.1.0 with `ruleId`, `level`, a location and `partialFingerprints`. The SARIF schema is stable; which notes and help text june adds around it is not.
 - **`github`.** `::error`, `::warning` and `::notice` workflow commands followed by the plain text output. Located diagnostics have `file`, `line`, `col` and `title` (the rule id); failures and notices without a file have only `title=june`. A job summary table is appended when `GITHUB_STEP_SUMMARY` is set. The command syntax is GitHub's; the table layout can change.
 - **`text`.** `path:line:col: RULE message`, one per finding, sorted, with optional indented rule details. It is meant for people. Parse `json` instead.
 
-The GitLab report includes findings, opt-outs and notices that have a file, not legacy matches, failures or notices without a file. A clean check writes an empty array; a refusal or `june verify` writes no report. Text, JSON and GitLab paths are relative to the working directory; GitHub annotations and SARIF use repository-root paths when the root is known.
+The GitLab report includes findings, opt-outs and notices that have a file, not legacy matches, failures or notices without a file. A clean check writes an empty array; a refusal or `june verify` writes no report. Text and JSON paths are relative to the working directory. GitHub annotations, the GitLab `location.path` and SARIF use repository-root paths; outside git the working directory is the root.
 
 Output is sorted and carries no clock and no ANSI, so the same input gives the same bytes.
+
+## Paths (Stable)
+
+The repository root is the one path base for everything that affects a verdict or a report's identity. Outside git the working directory is the root. The same change and rules give the same exit code, findings and fingerprints from any directory in the repository.
+
+- A rule's `files:` and `ignores:` match the path relative to the repository root.
+- `--changed-lines` entries are relative to the repository root, as `git diff --name-only` prints them. From a subdirectory, entries outside it are not part of the check.
+- `.june/config.yml` `rules` and `exclude`, and the default rules directory, are relative to the repository root.
+- The GitLab `location.path`, the GitHub annotation file, the SARIF `uri` and every fingerprint use the repository-root path.
+- Text and JSON `file`, `--rules`, `--exclude` and positional paths are relative to the working directory, for people.
 
 ## Flags and commands (Stable)
 

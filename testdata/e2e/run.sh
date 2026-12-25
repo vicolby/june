@@ -62,6 +62,51 @@ gitlab)
 		(.[0].description | startswith("Mutable default argument")) and
 		(.[0].fingerprint | test("^[0-9a-f]{64}$"))
 	' "$report" > /dev/null || { echo "run.sh: Code Quality report is wrong:" >&2; cat "$report" >&2; exit 1; }
+
+	# The same change from a subdirectory: the verdict, the repository-root paths and the fingerprints do not
+	# depend on the working directory, and a rule's files: matches the repository-root path.
+	mkdir -p "$dir/svc"
+	printf 'def g(b={}): pass\n' > "$dir/svc/app.py"
+	printf 'x = [1]\n' > "$dir/svc/lists.py"
+	cat > "$dir/.june/rules/SVC01.yml" <<'RULE'
+id: SVC01
+language: python
+severity: error
+message: 'No lists in svc. Fix: use a tuple.'
+files: ['svc/**']
+rule:
+  kind: list
+RULE
+	cat > "$dir/.june/rules/rule-tests/SVC01-test.yml" <<'TEST'
+id: SVC01
+valid: ['x = (1,)']
+invalid: ['x = [1]']
+TEST
+	git -C "$dir" add -A
+	git -C "$dir" commit -q -m svc
+	mr() {
+		(cd "$1" &&
+			env -u GITHUB_ACTIONS GITLAB_CI=true CI_MERGE_REQUEST_EVENT_TYPE= \
+				CI_MERGE_REQUEST_DIFF_BASE_SHA="$(git rev-parse main)" "$june") > "$out" || return $?
+	}
+	prints() { jq -c '[.[] | [.check_name, .location.path, .fingerprint]] | sort' "$report"; }
+	status=0
+	mr "$dir" || status=$?
+	[ "$status" = 1 ] || { echo "run.sh: root run exit $status, want 1" >&2; exit 1; }
+	jq -e 'length == 3 and ([.[].check_name] | sort) == ["PY012", "PY012", "SVC01"]' "$report" > /dev/null ||
+		{ echo "run.sh: root Code Quality report is wrong:" >&2; cat "$report" >&2; exit 1; }
+	from_root=$(prints)
+	rm -f "$report"
+	status=0
+	mr "$dir/svc" || status=$?
+	[ "$status" = 1 ] || { echo "run.sh: svc run exit $status, want 1" >&2; exit 1; }
+	test -f "$dir/svc/$(basename "$report")" || { echo "run.sh: no report in the working directory svc" >&2; exit 1; }
+	report="$dir/svc/gl-code-quality-report.json"
+	jq -e 'length == 2 and all(.[]; .location.path | startswith("svc/"))' "$report" > /dev/null ||
+		{ echo "run.sh: svc Code Quality report is wrong:" >&2; cat "$report" >&2; exit 1; }
+	from_svc=$(prints)
+	want=$(jq -c --argjson all "$from_root" -n '$all | map(select(.[1] | startswith("svc/")))')
+	[ "$from_svc" = "$want" ] || { echo "run.sh: svc run differs from the root run: $from_svc vs $want" >&2; exit 1; }
 	echo "run.sh gitlab: ok"
 	;;
 *)
