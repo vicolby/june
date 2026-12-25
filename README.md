@@ -143,7 +143,7 @@ Notes and warnings never change the exit code. Coverage notes appear in the summ
 
 ## Rules
 
-june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules and select their directories through [`--rules` or repository defaults](#usage). A run with no rules stops with an error that says to supply rules. Only an error fails the check. Every rule must set `severity: error` or `severity: warning`; a missing severity, `info`, `hint` and `off` are refused when the rules load and in `june verify`, because such a rule could never fail a check.
+june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules and select their directories through [`--rules` or repository defaults](#usage). A run with no rules stops with an error that says to supply rules. Only an error fails the check. Set each rule's severity explicitly, following the [severity contract](COMPATIBILITY.md#rules-layout-stable).
 
 Every rule has `valid` and `invalid` examples in `rule-tests/`. A normal run verifies the rules it loads first; run `june verify --rules DIR` in the CI of a repo that keeps its own rules. To write one, start from `june new RULE` and see [Writing rules](docs/writing-rules.md).
 

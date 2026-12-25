@@ -18,7 +18,7 @@ The scaffold is a rule that already verifies (it flags `print(...)`): edit the p
 ```yaml
 id: MY001
 language: python
-severity: error          # required: error fails the check, warning reports only
+severity: error
 message: "Do not call print in library code. Fix: log with the logging module."
 note: Printed output is lost under a service manager.   # optional
 url: https://example.com/guidelines/logging             # optional
@@ -26,7 +26,7 @@ rule:
   pattern: print($$$ARGS)
 ```
 
-- `severity` is required and must be `error` or `warning`. A rule without one, or with `info`, `hint` or `off`, is refused at load and verify time, because it could never fail a check. Set `error` to fail the check and `warning` to report without failing.
+- Set `severity` according to the [severity contract](../COMPATIBILITY.md#rules-layout-stable).
 - `message` is the corrective instruction: make the finding actionable without following its URL. Say what to do, not only what is wrong.
 - `note` and `url` are optional strings. They print under the finding (`  note: ...`, `  url: ...`) and travel into every format: `note` and `url` in JSON, the annotation message on GitHub, `content.body` in the GitLab report. In SARIF, `note` becomes the rule's `help` text; an absolute URI in `url` becomes `helpUri`, while other values are included in `help` text. Empty or whitespace-only values are omitted.
 - `files` and `ignores` scope a rule by path. Keys june does not use (such as `fix` or `labels`) are refused by name, so nothing is dropped silently.
