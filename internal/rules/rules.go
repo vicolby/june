@@ -180,7 +180,7 @@ type ruleDoc struct {
 	ID       string    `yaml:"id"`
 	Message  string    `yaml:"message"`
 	Language string    `yaml:"language"`
-	Severity string    `yaml:"severity"`
+	Severity yaml.Node `yaml:"severity"`
 	Note     yaml.Node `yaml:"note"`
 	URL      yaml.Node `yaml:"url"`
 }
@@ -802,12 +802,8 @@ func readRule(dir, name string) (entry, []Fault) {
 	if !strings.EqualFold(doc.Language, "python") {
 		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: "the rule language is not Python", Fix: "set language to python"}}
 	}
-	if doc.Severity != "error" && doc.Severity != "warning" {
-		cause := fmt.Sprintf("rule %s has severity %q, which june does not accept", doc.ID, doc.Severity)
-		if doc.Severity == "" {
-			cause = fmt.Sprintf("rule %s has no severity, so it could never fail a check", doc.ID)
-		}
-		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: cause, Fix: "set severity to error to fail the check, or to warning to report without failing"}}
+	if fault, ok := severityFault(name, doc); !ok {
+		return entry{}, []Fault{fault}
 	}
 	if unused := unusedKeys(raw); len(unused) > 0 {
 		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which june does not use", doc.ID, quoteKeys(unused)), Fix: "remove it; june reads only " + strings.Join(usedKeys, ", ") + ", so put the correction in the message"}}
@@ -849,6 +845,24 @@ func readRule(dir, name string) (entry, []Fault) {
 		return entry{}, []Fault{{Path: sidecar, Rule: doc.ID, Cause: fmt.Sprintf("rule %s needs both valid and invalid examples", doc.ID), Fix: "add at least one of each"}}
 	}
 	return entry{id: doc.ID, doc: strings.TrimRight(string(raw), "\n"), ex: ex, meta: meta}, nil
+}
+
+// severityFault refuses a rule whose severity is not error or warning, because any other rule could never fail a check.
+func severityFault(name string, doc ruleDoc) (Fault, bool) {
+	node := doc.Severity
+	if node.Kind == yaml.AliasNode {
+		node = *node.Alias
+	}
+	fix := "set severity to error to fail the check, or to warning to report without failing"
+	switch {
+	case node.Kind == 0 || node.Tag == "!!null" || (node.Kind == yaml.ScalarNode && node.Value == ""):
+		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has no severity, so it could never fail a check", doc.ID), Fix: fix}, false
+	case node.Kind != yaml.ScalarNode:
+		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has a severity that is not a string, which june does not accept", doc.ID), Fix: fix}, false
+	case node.Value != "error" && node.Value != "warning":
+		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has severity %q, which june does not accept", doc.ID, node.Value), Fix: fix}, false
+	}
+	return Fault{}, true
 }
 
 // readUtils reads the global utility rules of dir: the rule files directly inside its utils directory.
