@@ -1335,6 +1335,37 @@ func TestScaffoldRefusesUnusableIDs(t *testing.T) {
 	}
 }
 
+func TestLoadResolvesSeverityAliases(t *testing.T) {
+	const examples = "id: SEV02\nvalid:\n  - \"x = (1,)\"\ninvalid:\n  - \"x = [1]\"\n"
+	tests := []struct {
+		name, value string
+		ok          bool
+	}{
+		{"alias of error", "error", true},
+		{"alias of warning", "warning", true},
+		{"alias of info", "info", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "rule-tests"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// The anchor sits on the note, so severity must follow its alias to reach the scalar.
+			// YAML forbids an anchor on an alias, so one hop always reaches the scalar.
+			write(t, filepath.Join(dir, "SEV02.yml"), "id: SEV02\nlanguage: python\nnote: &sev "+tt.value+"\nseverity: *sev\nmessage: 'Fix: use a tuple'\nrule:\n  kind: list\n")
+			write(t, filepath.Join(dir, "rule-tests", "SEV02-test.yml"), examples)
+			rs, faults := rules.Load(context.Background(), dir)
+			if tt.ok && (rs == nil || len(faults) != 0) {
+				t.Fatalf("Load = %v, %+v, want the rule to load", rs, faults)
+			}
+			if !tt.ok && (rs != nil || len(faults) != 1 || !strings.Contains(faults[0].Cause, `severity "`+tt.value+`"`)) {
+				t.Fatalf("Load = %v, %+v, want a fault naming severity %q", rs, faults, tt.value)
+			}
+		})
+	}
+}
+
 func TestLoadRefusesRulesThatCannotFailACheck(t *testing.T) {
 	const examples = "id: SEV01\nvalid:\n  - \"x = (1,)\"\ninvalid:\n  - \"x = [1]\"\n"
 	tests := []struct {

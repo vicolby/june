@@ -850,7 +850,7 @@ func readRule(dir, name string) (entry, []Fault) {
 // severityFault refuses a rule whose severity is not error or warning, because any other rule could never fail a check.
 func severityFault(name string, doc ruleDoc) (Fault, bool) {
 	node := doc.Severity
-	if node.Kind == yaml.AliasNode {
+	for node.Kind == yaml.AliasNode {
 		node = *node.Alias
 	}
 	fix := "set severity to error to fail the check, or to warning to report without failing"
