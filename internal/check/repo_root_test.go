@@ -51,15 +51,23 @@ func TestChangedLinesAreRepositoryRootRelativeFromASubdirectory(t *testing.T) {
 	env := scopedRepo(t)
 	sub := at(env, "svc")
 	expect(t, change(t, sub, "svc/app.py:1\n"), 1, "app.py:1:5: SCOPED No lists in svc. Fix: use a tuple.\n")
-	// Paths are never read against the working directory, and a line outside it is not part of the check.
-	res := change(t, sub, "app.py:1\nother/app.py:1\n")
+	// A line outside the working directory is not part of the check.
+	res := change(t, sub, "other/app.py:1\n")
 	expect(t, res, 0, "")
 	if got := summaryOf(res); !strings.Contains(got, "checked 0 files, 0 changed lines") {
 		t.Errorf("summary = %q, want nothing checked", got)
 	}
-	res = change(t, sub, "svc/gone.py:1\n")
-	if res.Exit != 2 || !strings.Contains(string(res.Out), "changed-lines names svc/gone.py, which is not a file in the tree") {
-		t.Errorf("Exit = %d, Out = %q, want a refusal naming the repository path svc/gone.py", res.Exit, res.Out)
+	// Paths are never read against the working directory: a list written relative to it names no file and is refused.
+	for list, missing := range map[string]string{
+		"svc/gone.py:1\n":                   "svc/gone.py",
+		"app.py:1\n":                        "app.py",
+		"other/app.py:1\nother/gone.py:1\n": "other/gone.py",
+	} {
+		res = change(t, sub, list)
+		want := "changed-lines names " + missing + ", which is not a file in the tree"
+		if res.Exit != 2 || !strings.Contains(string(res.Out), want) {
+			t.Errorf("list %q: Exit = %d, Out = %q, want a refusal containing %q", list, res.Exit, res.Out, want)
+		}
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,16 +68,16 @@ func (t touchedSet) lineCount(file string) int {
 
 const listFix = "write one path:7 or path:7-12 per line, with paths relative to the repository root"
 
-// readTouched parses the supplied list, whose paths are relative to the repository root.
-// prefix is the working directory's path under that root, with a trailing slash, "" at the root or outside git.
-// Lines outside the working directory are left out, as a git change outside it is.
+// readTouched parses the supplied list, whose paths are relative to the project root.
+// Lines outside the working directory are left out, as a git change outside it is, but every Python path must still name a file.
 // The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-func readTouched(env Env, r io.Reader, prefix string, skip *excluder) (touchedSet, *string) {
+func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, *string) {
 	fail := func(format string, a ...any) (touchedSet, *string) {
 		msg := fmt.Sprintf(format, a...)
 		return nil, &msg
 	}
 	set := touchedSet{}
+	var named []string
 	sc := bufio.NewScanner(r)
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
@@ -87,19 +88,23 @@ func readTouched(env Env, r io.Reader, prefix string, skip *excluder) (touchedSe
 		if err != nil {
 			return fail("changed-lines line %d is not valid: %v. Fix: %s", n, err, listFix)
 		}
-		if rel, ok := strings.CutPrefix(file, prefix); ok {
+		if path.Ext(file) == ".py" {
+			named = append(named, file)
+		}
+		if rel, ok := strings.CutPrefix(file, proj.prefix); ok {
 			set[rel] = append(set[rel], sp)
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return fail("the changed-lines list cannot be read. Fix: %s", listFix)
 	}
-	for _, f := range set.pythonFiles() {
-		if skip.excluded(f) {
+	slices.Sort(named)
+	for _, f := range slices.Compact(named) {
+		if skip.excluded(skip.fromRoot(f)) {
 			continue
 		}
-		if !fileExists(env.Dir, f) {
-			return fail("changed-lines names %s, which is not a file in the tree. Fix: regenerate the list from the current tree", prefix+f)
+		if !fileExists(proj.dir, f) {
+			return fail("changed-lines names %s, which is not a file in the tree. Fix: regenerate the list from the current tree", f)
 		}
 	}
 	return set, nil

@@ -477,7 +477,7 @@ func findTouched(ctx context.Context, env Env, req Request, proj project, skip *
 	var bad *string
 	read := make(chan struct{})
 	go func() {
-		touched, bad = readTouched(env, req.Changed, proj.prefix, skip)
+		touched, bad = readTouched(proj, req.Changed, skip)
 		close(read)
 	}()
 	select {
