@@ -1,4 +1,4 @@
-// Package diag is the one ruff-shaped vocabulary for findings and june's own failures.
+// Package diag is the one ruff-shaped vocabulary for findings, opt-outs, legacy matches and june's own failures and coverage notices.
 package diag
 
 import (
@@ -202,7 +202,7 @@ func commandProperty(s string) string {
 	return strings.NewReplacer(":", "%3A", ",", "%2C").Replace(commandData(s))
 }
 
-// codeQuality renders findings and opt-outs as a GitLab Code Quality report.
+// codeQuality renders findings, opt-outs and located notices as a GitLab Code Quality report.
 // Legacy matches, failures and unlocated notices are information or have no location, so they stay out.
 // A fingerprint hashes the file, rule, message and the ordinal among identical ones in sorted order,
 // so it survives edits that only move a finding to another line.

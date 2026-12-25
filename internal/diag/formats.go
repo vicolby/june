@@ -207,7 +207,7 @@ func absoluteURI(s string) bool {
 // maxSummaryRows keeps the job summary far below GitHub's 1 MiB limit for it.
 const maxSummaryRows = 100
 
-// StepSummary renders a Markdown job summary: the summary line and a table of findings, opt-outs and failures.
+// StepSummary renders a Markdown job summary: the summary line and a table of findings, opt-outs, failures and notices.
 // Legacy matches are information on untouched lines, so they stay out.
 func StepSummary(ds []Diagnostic, summary string) []byte {
 	sorted := append([]Diagnostic(nil), ds...)
