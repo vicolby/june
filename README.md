@@ -169,7 +169,7 @@ A human still reviews the rule and its examples: a verified rule matches its exa
 
 ### Config file
 
-`.june/config.yml` holds a run's defaults. Every key is optional; unknown or repeated keys and extra YAML documents are errors:
+`.june/config.yml` holds a run's defaults (the spelling `config.yaml` is refused with a request to rename it). Every key is optional; unknown or repeated keys and extra YAML documents are errors:
 
 ```yaml
 rules:            # rules directories, default .june/rules; --rules replaces them
