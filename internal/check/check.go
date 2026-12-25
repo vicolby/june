@@ -59,7 +59,8 @@ type Request struct {
 	// It is meaningless with Changed, whose lines the caller already chose, so Change refuses the pair.
 	IgnoreSpace bool
 
-	// root is the working directory's path under the repository root, with a trailing slash, for native formats.
+	// root is the working directory's path under the repository root, with a trailing slash, "" at the root or outside git.
+	// It gives every located diagnostic its repository-root path, which the GitHub, GitLab and SARIF formats read.
 	root string
 	// stepSummary is the path of the GitHub job summary, "" when there is none.
 	stepSummary string
@@ -85,7 +86,6 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		return Result{}, err
 	}
 	req.Format = formatFor(env, req)
-	req.root = repoPrefix(ctx, env, req.Format)
 	req.stepSummary = env.Vars["GITHUB_STEP_SUMMARY"]
 	proj, bad := findProject(ctx, env)
 	if err := ctx.Err(); err != nil {
@@ -94,11 +94,12 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if bad != nil {
 		return refuse(req, *bad), nil
 	}
+	req.root = proj.prefix
 	skip, bad := excludes(env, proj, req)
 	if bad != nil {
 		return refuse(req, *bad), nil
 	}
-	touched, sc, bad, err := findTouched(ctx, env, req, proj.cfg.Base, skip)
+	touched, sc, bad, err := findTouched(ctx, env, req, proj, skip)
 	if sc.scanDir != "" {
 		defer func() { _ = os.RemoveAll(sc.scanDir) }()
 	}
@@ -122,7 +123,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		root = sc.scanDir
 	}
 	files, excluded := skip.filter(touched.pythonFiles())
-	scanned, err := rs.Scan(ctx, root, files)
+	scanned, err := rs.Scan(ctx, root, proj.prefix, files)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
@@ -167,6 +168,9 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 			continue
 		}
 		d := diag.Diagnostic{File: path, Line: o.Line, Col: o.Col, Code: o.Rule, Sev: diag.Warning, Kind: diag.OptOut}
+		if o.Problem == "" {
+			d.Authored = o.Reason
+		}
 		s := site{path, o.Line, o.Rule}
 		switch {
 		case o.Problem != "":
@@ -187,7 +191,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		path := m.File
 		if !touched.has(path, m.Line) {
 			if req.Legacy && !legacyOptOut[site{path, m.Line, m.Rule}] {
-				ds = append(ds, diag.Diagnostic{File: path, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg})
+				ds = append(ds, diag.Diagnostic{File: path, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg, Authored: m.Msg})
 				legacy++
 			}
 			continue
@@ -203,7 +207,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		} else {
 			warns++
 		}
-		ds = append(ds, diag.Diagnostic{File: path, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: sev, Kind: diag.Finding, Msg: m.Msg, Note: m.Note, URL: m.URL})
+		ds = append(ds, diag.Diagnostic{File: path, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: sev, Kind: diag.Finding, Msg: m.Msg, Authored: m.Msg, Note: m.Note, URL: m.URL})
 	}
 	// A touched line inside a syntax error was judged on whatever the parser recovered, so say so once per file.
 	warned := map[string]bool{}
@@ -450,22 +454,9 @@ func formatFor(env Env, req Request) diag.Format {
 	return diag.Text
 }
 
-// repoPrefix is where env.Dir sits under the repository root, "" at the root or outside git.
-// Only GitHub annotations and SARIF read paths from the root, so no other format asks git.
-func repoPrefix(ctx context.Context, env Env, f diag.Format) string {
-	if f != diag.GitHub && f != diag.SARIF {
-		return ""
-	}
-	out, err := git(ctx, env, "", "rev-parse", "--show-prefix")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(out)
-}
-
 // findTouched picks the touched-line adapter: the supplied list, else git against Base or an inferred base.
 // The scope is zero for a supplied list. The touched set is never "every line": what cannot be known is refused.
-func findTouched(ctx context.Context, env Env, req Request, configBase string, skip *excluder) (touchedSet, scope, *string, error) {
+func findTouched(ctx context.Context, env Env, req Request, proj project, skip *excluder) (touchedSet, scope, *string, error) {
 	if req.Changed == nil {
 		if req.Base != "" {
 			return gitTouched(ctx, env, req.Base, sourceFlag, req.IgnoreSpace, skip)
@@ -473,8 +464,8 @@ func findTouched(ctx context.Context, env Env, req Request, configBase string, s
 		if base := mergeRequestBase(ctx, env); base != "" {
 			return gitTouched(ctx, env, base, sourceMR, req.IgnoreSpace, skip)
 		}
-		if configBase != "" && env.Vars["PRE_COMMIT"] != "1" {
-			return gitTouched(ctx, env, configBase, sourceConfig, req.IgnoreSpace, skip)
+		if proj.cfg.Base != "" && env.Vars["PRE_COMMIT"] != "1" {
+			return gitTouched(ctx, env, proj.cfg.Base, sourceConfig, req.IgnoreSpace, skip)
 		}
 		return gitTouched(ctx, env, "", "", req.IgnoreSpace, skip)
 	}
@@ -486,7 +477,7 @@ func findTouched(ctx context.Context, env Env, req Request, configBase string, s
 	var bad *string
 	read := make(chan struct{})
 	go func() {
-		touched, bad = readTouched(env, req.Changed, skip)
+		touched, bad = readTouched(proj, req.Changed, skip)
 		close(read)
 	}()
 	select {

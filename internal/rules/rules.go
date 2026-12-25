@@ -355,9 +355,12 @@ func knownID(places map[string]Place, id string) (Place, bool) {
 // Files are slash-separated paths relative to root. Matches are anchored at their first line.
 // File is reported as given. Matches, opt-outs and skipped files follow the order the files were given.
 //
-// One scratch tree holds the rules and every file at its given relative path, so ast-grep makes one
+// at is where root sits under the repository root, slash-separated with a trailing slash, "" when it is the root
+// or there is no repository. Every file is staged at at+file, so a rule's files and ignores see repository-root paths.
+//
+// One scratch tree holds the rules and every file at its repository-root path, so ast-grep makes one
 // comment pass and one scan however many files and rules there are. Nothing travels through argv.
-func (rs *RuleSet) Scan(ctx context.Context, root string, files []string) (Scanned, error) {
+func (rs *RuleSet) Scan(ctx context.Context, root, at string, files []string) (Scanned, error) {
 	var py []string
 	for _, f := range files {
 		if filepath.Ext(f) == pythonExtension {
@@ -396,11 +399,12 @@ func (rs *RuleSet) Scan(ctx context.Context, root string, files []string) (Scann
 			out.Skipped = append(out.Skipped, Skipped{File: f, Reason: reason})
 			continue
 		}
-		name, err := stageSource(filepath.Join(scratch, treeDir), f, i, source)
+		own := at + f
+		name, err := stageSource(filepath.Join(scratch, treeDir), own, i, source)
 		if err != nil {
 			return Scanned{}, errScanSetup
 		}
-		if name != f && rs.scoped {
+		if name != own && rs.scoped {
 			// A file at a stand-in path would be judged by the filters against the wrong path, silently.
 			return Scanned{}, errors.New("a Python file cannot be staged at its own path, so a rule's files and ignores cannot be applied to it")
 		}

@@ -189,7 +189,7 @@ func TestAnnotationsUseRepositoryRootPathsFromASubdirectory(t *testing.T) {
 	sub := onGitHub(check.Env{Dir: filepath.Join(env.Dir, "sub")}, "pull_request", "main")
 	for name, res := range map[string]check.Result{
 		"pull request": infer(t, sub),
-		"list":         change(t, sub, "app.py:1\n"),
+		"list":         change(t, sub, "sub/app.py:1\n"),
 	} {
 		out := string(res.Out)
 		if !strings.Contains(out, "::error file=sub/app.py,line=1,col=9,title=PY012::") {
@@ -208,7 +208,7 @@ func TestSARIFUsesRepositoryRootPathsFromASubdirectory(t *testing.T) {
 	copyDir(t, filepath.Join("..", "..", "testdata", "rules", "python"), filepath.Join(env.Dir, "sub", ".june", "rules"))
 	commit(t, env)
 	sub := check.Env{Dir: filepath.Join(env.Dir, "sub")}
-	res, err := check.Change(context.Background(), sub, check.Request{Changed: strings.NewReader("app.py:1\n"), Format: diag.SARIF})
+	res, err := check.Change(context.Background(), sub, check.Request{Changed: strings.NewReader("sub/app.py:1\n"), Format: diag.SARIF})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -79,16 +79,20 @@ func ParseFormat(s string) (Format, bool) {
 const GitLabReport = "gl-code-quality-report.json"
 
 type Diagnostic struct {
+	// File is the path the plain text and JSON print, relative to the working directory.
+	// A Failure may carry the file it concerns, and its Code the rule, for JSON.
 	File string
-	// File is the path the plain text prints. A Failure may carry the file it concerns, and its Code the rule, for JSON.
-	// Path is File relative to the repository root, for formats whose consumer reads it that way.
-	// Empty means File already is. Plain text always prints File.
+	// Path is File relative to the repository root, for the formats whose consumer reads it that way:
+	// GitHub annotations, GitLab Code Quality and SARIF, and the fingerprints. Empty means File already is.
 	Path      string
 	Line, Col int
 	Code      string
 	Sev       Severity
 	Kind      Kind
 	Msg       string
+	// Authored is the part of Msg that a person wrote: a rule's message, or an opt-out's reason. Fingerprints hash it
+	// and nothing else of Msg, so june rewording its own text never changes one. Empty when Msg is all june's.
+	Authored string
 	// Note and URL are the rule's own note and url fields, for a finding. Empty when the rule has none.
 	Note, URL string
 }
@@ -204,8 +208,8 @@ func commandProperty(s string) string {
 
 // codeQuality renders findings, opt-outs and located notices as a GitLab Code Quality report.
 // Legacy matches, failures and unlocated notices are information or have no location, so they stay out.
-// A fingerprint hashes the file, rule, message and the ordinal among identical ones in sorted order,
-// so it survives edits that only move a finding to another line.
+// A fingerprint hashes the repository-root path, rule, authored text and the ordinal among identical ones in sorted order,
+// so it survives edits that only move a finding to another line, and a run from any directory gives the same one.
 func codeQuality(sorted []Diagnostic) []byte {
 	type lines struct {
 		Begin int `json:"begin"`
@@ -236,7 +240,7 @@ func codeQuality(sorted []Diagnostic) []byte {
 			CheckName:   d.Code,
 			Fingerprint: prints[i],
 			Severity:    codeQualitySeverity(d),
-			Location:    location{Path: d.File, Lines: lines{Begin: d.Line}},
+			Location:    location{Path: cmp.Or(d.Path, d.File), Lines: lines{Begin: d.Line}},
 		}
 		if body := strings.TrimSpace(strings.TrimSpace(d.Note) + "\n\n" + d.URL); body != "" {
 			e.Content = &content{Body: body}
@@ -250,14 +254,16 @@ func codeQuality(sorted []Diagnostic) []byte {
 	return append(data, '\n')
 }
 
-// fingerprints hashes each diagnostic's file, rule, message and ordinal among identical ones in sorted order.
+// fingerprints hashes each diagnostic's repository-root path, rule, authored text and ordinal among identical ones
+// in sorted order. Nothing june words itself is hashed, and nothing that depends on the working directory.
 func fingerprints(sorted []Diagnostic) []string {
-	type key struct{ file, code, msg string }
+	type key struct{ file, code, authored string }
 	seen := map[key]int{}
 	out := make([]string, len(sorted))
 	for i, d := range sorted {
-		k := key{d.File, d.Code, d.Msg}
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%d", d.File, d.Code, d.Msg, seen[k])))
+		file := cmp.Or(d.Path, d.File)
+		k := key{file, d.Code, d.Authored}
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%d", file, d.Code, d.Authored, seen[k])))
 		seen[k]++
 		out[i] = hex.EncodeToString(sum[:])
 	}
