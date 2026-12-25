@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/vicolby/june/internal/rules"
 )
@@ -770,9 +769,32 @@ func TestScanErrorCarriesAstGrepReason(t *testing.T) {
 	}
 }
 
+// countingAstGrep puts an ast-grep on PATH that logs each subcommand it runs and then runs the real one.
+// It returns the log; read it after the code under test has run.
+func countingAstGrep(t *testing.T) string {
+	t.Helper()
+	real, err := exec.LookPath("ast-grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "calls")
+	write(t, filepath.Join(bin, "ast-grep"), "#!/bin/sh\necho \"$1\" >> '"+log+"'\nexec '"+real+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "ast-grep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
 // One scan serves any number of files: it must stay one process and one tree walk, not one process per file.
-func TestScanThreeThousandFilesWithinBudget(t *testing.T) {
+// The property is the number of ast-grep runs, so the test counts them and does not time them.
+func TestScanThreeThousandFilesIsOneScanAndOneRun(t *testing.T) {
+	log := countingAstGrep(t)
 	rs := loadGood(t)
+	if err := os.Remove(log); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	files := make([]string, 3000)
 	for i := range files {
@@ -782,11 +804,10 @@ func TestScanThreeThousandFilesWithinBudget(t *testing.T) {
 		}
 		write(t, filepath.Join(dir, files[i]), "x = []\ny = 1  # june: ignore[LST01] kept\n")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := context.Background()
 	got, err := rs.Scan(ctx, dir, files)
 	if err != nil {
-		t.Fatalf("scanning %d files did not finish within the 5s budget: %v", len(files), err)
+		t.Fatalf("scanning %d files: %v", len(files), err)
 	}
 	if len(got.Matches) != len(files) || len(got.OptOuts) != len(files) {
 		t.Fatalf("got %d matches and %d opt-outs, want %d of each", len(got.Matches), len(got.OptOuts), len(files))
@@ -795,6 +816,15 @@ func TestScanThreeThousandFilesWithinBudget(t *testing.T) {
 		if m.File != files[i] {
 			t.Fatalf("match %d is in %s, want results in the order files were given (%s)", i, m.File, files[i])
 		}
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := strings.Fields(string(calls))
+	slices.Sort(ran)
+	if want := []string{"run", "scan"}; !slices.Equal(ran, want) {
+		t.Fatalf("ast-grep ran %q for %d files, want exactly one run and one scan %q", ran, len(files), want)
 	}
 }
 

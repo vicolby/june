@@ -15,16 +15,45 @@ import (
 	"github.com/vicolby/june/internal/check"
 )
 
-// timed runs one check under a deadline of budget: a run that takes longer is cancelled and fails the test.
+// timed runs one check. A time budget is machine dependent, so it is enforced only under -short, scaled by the
+// race detector's slowdown. A full run asserts what the check produced and how it ran, never how long it took.
 func timed(t *testing.T, budget time.Duration, env check.Env, req check.Request) check.Result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
-	defer cancel()
+	ctx := context.Background()
+	if testing.Short() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget*slowdown)
+		defer cancel()
+	}
 	res, err := check.Change(ctx, env, req)
 	if err != nil {
-		t.Fatalf("check did not finish within %v: %v", budget, err)
+		t.Fatalf("check did not finish: %v", err)
 	}
 	return res
+}
+
+// countingAstGrep puts an ast-grep on PATH that logs each subcommand it runs and then runs the real one.
+// It returns a function that reports the subcommands run so far.
+func countingAstGrep(t *testing.T) func() []string {
+	t.Helper()
+	real, err := exec.LookPath("ast-grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "calls")
+	write(t, filepath.Join(bin, "ast-grep"), "#!/bin/sh\necho \"$1\" >> '"+log+"'\nexec '"+real+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "ast-grep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() []string {
+		b, err := os.ReadFile(log)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(b))
+	}
 }
 
 // manyChanges returns a repository whose topic branch is based on main and whose worktree edits n Python files,
@@ -73,10 +102,24 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-func TestChangeThreeThousandChangedFilesWithinBudget(t *testing.T) {
+// One check serves any number of changed files: it must stay one scan and at most one comment run, not one process per file.
+func TestChangeThreeThousandChangedFilesIsOneScanAndOneRun(t *testing.T) {
+	calls := countingAstGrep(t)
 	env, want := manyChanges(t, 3000)
 	res := timed(t, 5*time.Second, env, check.Request{Base: "main"})
 	expectWith(t, res, want, "checked 3000 files, 3000 changed lines")
+	var scans, runs int
+	for _, c := range calls() {
+		switch c {
+		case "scan":
+			scans++
+		case "run":
+			runs++
+		}
+	}
+	if scans != 1 || runs > 1 {
+		t.Errorf("ast-grep ran %d scans and %d runs for 3000 changed files, want 1 scan and at most 1 run (all calls: %q)", scans, runs, calls())
+	}
 }
 
 // Past about 7000 paths a pathspec per changed file overflows argv, on every kind of run.
