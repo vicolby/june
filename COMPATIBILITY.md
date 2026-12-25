@@ -14,6 +14,8 @@ june is at 0.x. Until 1.0, anything below can change in a minor release, and the
 
 No other code is used for a verdict. Warnings, `--legacy` lines and opt-outs never change the code. A run that cannot give a verdict exits 2 and never 0.
 
+Changed-file read failures follow the [source-encoding contract](README.md#source-encoding).
+
 ## Summary line (Stable)
 
 A change-check verdict carries this summary. It closes the text, GitHub and GitLab output; JSON stores it in `summary`, and SARIF stores it as a tool execution notification:
@@ -40,7 +42,7 @@ Output is sorted and carries no clock and no ANSI, so the same input gives the s
 
 ## Flags and commands (Stable)
 
-`june`, `june verify`, `june new` and `june --version` and their flags are listed in the [README](README.md#usage). A flag is not renamed or removed, and its meaning does not change, within a major version. New flags and new values of `--format` can be added in a minor release. `june --help` output is for people and can change.
+Commands and flags are listed in the [README](README.md#usage), including `june init` and its `--ci` flag. A flag is not renamed or removed, and its meaning does not change, within a major version. New flags and new values of `--format` can be added in a minor release. `june --help` output is for people and can change.
 
 ## Environment variables (Stable)
 
@@ -77,7 +79,7 @@ Required tools and ast-grep version validation are documented in the [README](RE
 
 ## What 1.0 freezes
 
-At 1.0 the **Stable** items above are frozen until 2.0. Not frozen: the wording of messages, notes and coverage notes, `text` layout, `--help`, the GitHub job summary table, what a refusal says after `Fix:`, and anything under `internal/`, which is not an API. The tool-version policy above governs changes to the ast-grep floor.
+At 1.0 the **Stable** items above are frozen until 2.0. Not frozen: the wording of messages, notes and coverage notes, `text` layout, `--help`, the GitHub job summary table, what a refusal says after `Fix:`, generated file contents (including those written by `june init` and `june new`), and anything under `internal/`, which is not an API. The tool-version policy above governs changes to the ast-grep floor.
 
 ## How the promise is checked
 

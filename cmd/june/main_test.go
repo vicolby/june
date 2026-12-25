@@ -881,16 +881,36 @@ func TestNewSuggestedCommandVerifiesTheChosenDirectory(t *testing.T) {
 	}
 }
 
+// forbidFileWrites sets the file-size limit to zero until the test ends, so every file write fails.
+// It is set in the process, not with "ulimit -f 0" around it, because under go test -cover the
+// process writes its coverage file on exit, after the limit is lifted again by the cleanup.
+func forbidFileWrites(t *testing.T) {
+	t.Helper()
+	var old syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 0, Max: old.Max}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestNewCleansUpAfterWriteFailure(t *testing.T) {
 	const helperDir = "JUNE_TEST_FAILED_WRITE_DIR"
 	if dir := os.Getenv(helperDir); dir != "" {
+		forbidFileWrites(t)
 		if code, out, errOut := runArgs(t, check.Env{Dir: dir}, "new", "MY001"); code != 2 || !strings.Contains(out, "cannot be written") || errOut != "" {
 			t.Fatalf("new with a file-size limit = %d, %q, %q", code, out, errOut)
 		}
 		return
 	}
 	env := check.Env{Dir: t.TempDir()}
-	cmd := exec.CommandContext(context.Background(), "sh", "-c", `ulimit -f 0 && exec "$1" -test.run '^TestNewCleansUpAfterWriteFailure$'`, "sh", os.Args[0])
+	cmd := exec.CommandContext(context.Background(), "sh", "-c", `exec "$1" -test.run '^TestNewCleansUpAfterWriteFailure$'`, "sh", os.Args[0])
 	cmd.Env = append(os.Environ(), helperDir+"="+env.Dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("limited child process: %v\n%s", err, out)
@@ -1125,6 +1145,7 @@ func TestInitCleansUpAfterWriteFailure(t *testing.T) {
 	const helperDir = "JUNE_TEST_INIT_FAILED_WRITE_DIR"
 	const helperProvider = "JUNE_TEST_INIT_FAILED_WRITE_PROVIDER"
 	if dir := os.Getenv(helperDir); dir != "" {
+		forbidFileWrites(t)
 		code, out, errOut := runArgs(t, check.Env{Dir: dir}, "init", "--ci", os.Getenv(helperProvider))
 		if code != 2 || !strings.Contains(out, "cannot be written") || errOut != "" {
 			t.Fatalf("init with a file-size limit = %d %q %q", code, out, errOut)
@@ -1158,7 +1179,7 @@ func TestInitCleansUpAfterWriteFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.CommandContext(context.Background(), "sh", "-c", `ulimit -f 0 && exec "$1" -test.run '^TestInitCleansUpAfterWriteFailure$'`, "sh", os.Args[0])
+			cmd := exec.CommandContext(context.Background(), "sh", "-c", `exec "$1" -test.run '^TestInitCleansUpAfterWriteFailure$'`, "sh", os.Args[0])
 			cmd.Env = append(os.Environ(), helperDir+"="+env.Dir, helperProvider+"="+tc.provider)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("limited child process: %v %s", err, out)

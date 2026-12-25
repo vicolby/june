@@ -2,6 +2,7 @@ package rules_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -247,6 +248,10 @@ func TestScanRefusesIncompleteInput(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), dir) {
 				t.Errorf("error exposes an absolute path: %v", err)
+			}
+			var readErr *rules.ReadError
+			if !errors.As(err, &readErr) || readErr.File != filepath.Base(bad) {
+				t.Errorf("error = %v, want *rules.ReadError for %s", err, filepath.Base(bad))
 			}
 		})
 	}
