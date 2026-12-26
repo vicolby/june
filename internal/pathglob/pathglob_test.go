@@ -43,3 +43,33 @@ func TestParseRefusesBadGlobs(t *testing.T) {
 		t.Errorf("Parse(./vendor/) = %v, %v", segs, ok)
 	}
 }
+
+func TestMatchesAnyPrefix(t *testing.T) {
+	parse := func(globs ...string) [][]string {
+		var out [][]string
+		for _, g := range globs {
+			p, ok := pathglob.Parse(g)
+			if !ok {
+				t.Fatalf("Parse(%q) rejected", g)
+			}
+			out = append(out, p)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		globs []string
+		path  string
+		want  bool
+	}{
+		{nil, "a/b", false},
+		{[]string{"vendor"}, "vendor/x.py", true},
+		{[]string{"vendor"}, "src/vendor", false},
+		{[]string{"app/*"}, "app/a/b/c.py", true},
+		{[]string{"app/*"}, "app", false},
+		{[]string{"x", "a/b"}, "a/b/c", true},
+	} {
+		if got := pathglob.MatchesAnyPrefix(parse(c.globs...), strings.Split(c.path, "/")); got != c.want {
+			t.Errorf("MatchesAnyPrefix(%q, %q) = %v, want %v", c.globs, c.path, got, c.want)
+		}
+	}
+}

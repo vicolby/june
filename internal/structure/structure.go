@@ -4,7 +4,9 @@
 package structure
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -24,8 +26,6 @@ const Kind = "structure"
 
 // Error is a structure rule that cannot be used. Cause reads after "rule ID " and Fix is an instruction.
 type Error struct{ Cause, Fix string }
-
-func (e *Error) Error() string { return e.Cause + ". Fix: " + e.Fix }
 
 // Rule is a parsed structure rule. Its zero value is not usable; get one from Parse.
 type Rule struct {
@@ -252,14 +252,7 @@ func (f Finding) Detail() string {
 }
 
 // Entry is the repository-root path the finding is about, as the rule's author would spell it.
-func (f Finding) Entry() string { return cmpOr(f.Missing, f.Unexpected) }
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}
+func (f Finding) Entry() string { return cmp.Or(f.Missing, f.Unexpected) }
 
 // Tree is the entries of a repository after a change.
 type Tree struct{ root *node }
@@ -342,19 +335,11 @@ func (n *node) walk(segs []segment, dir string, binds map[string]string, visit f
 	}
 	for _, name := range n.names() {
 		if k := n.kids[name]; k.isDir() {
-			next := maps(binds)
+			next := maps.Clone(binds)
 			next[s.capture] = name
 			k.walk(segs[1:], join(dir, name), next, visit)
 		}
 	}
-}
-
-func maps(m map[string]string) map[string]string {
-	out := make(map[string]string, len(m)+1)
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
 }
 
 func join(dir, name string) string {
@@ -452,7 +437,7 @@ func index(t *Tree, c Changes) changed {
 // every finding in a directory the change did not touch is legacy. Findings are sorted.
 func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 	ch := index(t, c)
-	t.root.walk(r.match, "", nil, func(dir string, n *node, binds map[string]string) {
+	t.root.walk(r.match, "", map[string]string{}, func(dir string, n *node, binds map[string]string) {
 		if r.ignored(dir) {
 			return
 		}
@@ -507,15 +492,7 @@ func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 }
 
 func (r *Rule) ignored(dir string) bool {
-	segs := strings.Split(dir, "/")
-	for n := 1; n <= len(segs); n++ {
-		for _, g := range r.ignores {
-			if pathglob.Match(g, segs[:n]) {
-				return true
-			}
-		}
-	}
-	return false
+	return pathglob.MatchesAnyPrefix(r.ignores, strings.Split(dir, "/"))
 }
 
 func (r *Rule) allows(name string, dir bool) bool {
@@ -541,9 +518,8 @@ type Misbehavior struct {
 	// List is "valid" or "invalid" and Index the example's number from one in that list.
 	List  string
 	Index int
-	// Reported is true when the rule reported a valid example. Detail then says the first finding.
-	Reported bool
-	Detail   string
+	// Detail says the first finding when the rule reported a valid example.
+	Detail string
 }
 
 // Verify evaluates examples, each a list of file paths forming a virtual tree in which every path was just added.
@@ -560,7 +536,7 @@ func (r *Rule) Verify(valid, invalid [][]string) []Misbehavior {
 			if (len(fs) > 0) == list.want {
 				continue
 			}
-			m := Misbehavior{List: list.name, Index: i + 1, Reported: len(fs) > 0}
+			m := Misbehavior{List: list.name, Index: i + 1}
 			if len(fs) > 0 {
 				m.Detail = fs[0].Detail()
 			}

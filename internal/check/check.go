@@ -19,7 +19,7 @@ import (
 
 const defaultRules = ".june/rules"
 
-// june's own diagnostic codes. They sit in the namespace rules.Reserved keeps from rule ids, so a user's rule can never share one.
+// june's own diagnostic codes. They sit in the namespace the rules package keeps from rule ids, so a user's rule can never share one.
 const (
 	codeEncoding = "june/encoding" // a file was not scanned because it is not readable as text
 	codeParse    = "june/parse"    // a touched line sits in a syntax error, so rules saw less than it seems
@@ -303,13 +303,8 @@ type VerifyRequest struct {
 	Format diag.Format
 }
 
-// Rules verifies every example of every rule in dirs, using Request.Rules defaults when none are given.
-// Exit 0 means every example behaved. Any rule fault is Exit 2.
-func Rules(ctx context.Context, env Env, dirs []string) (Result, error) {
-	return Verify(ctx, env, VerifyRequest{Rules: dirs})
-}
-
-// Verify is Rules with a choice of one rule and of output format. A failing example is a failure that names the
+// Verify verifies every example of every rule in v.Rules, using Request.Rules defaults when none are given, or of the
+// one rule v.Rule. Exit 0 means every example behaved. Any rule fault is Exit 2. A failing example is a failure that names the
 // examples file and the rule, so a machine-readable format tells a rule author what to fix. A rule id that no rule has is a fault.
 func Verify(ctx context.Context, env Env, v VerifyRequest) (Result, error) {
 	if env.Dir == "" {
@@ -474,7 +469,7 @@ func formatFor(env Env, req Request) diag.Format {
 	switch {
 	case onGitHub(env):
 		return diag.GitHub
-	case gitlab(env):
+	case onGitLab(env):
 		return diag.GitLab
 	}
 	return diag.Text
@@ -518,8 +513,8 @@ func findTouched(ctx context.Context, env Env, req Request, proj project, skip *
 	return touched, scope{paths: paths}, bad, nil
 }
 
-// gitlab reports whether the run is a GitLab CI job.
-func gitlab(env Env) bool { return env.Vars["GITLAB_CI"] == "true" }
+// onGitLab reports whether the run is a GitLab CI job.
+func onGitLab(env Env) bool { return env.Vars["GITLAB_CI"] == "true" }
 
 // mergeRequestBase is the commit a GitLab merge request pipeline judges from, or "" outside one.
 // Detached pipelines use the diff base. Merged results and merge trains check out a merge commit,
@@ -528,7 +523,7 @@ func gitlab(env Env) bool { return env.Vars["GITLAB_CI"] == "true" }
 // merge train car sits behind the first parent and would blame this merge request for the cars ahead of it.
 // An unresolvable first parent comes back as "HEAD^1", which the git adapter refuses with a named fix.
 func mergeRequestBase(ctx context.Context, env Env) string {
-	if !gitlab(env) {
+	if !onGitLab(env) {
 		return ""
 	}
 	switch env.Vars["CI_MERGE_REQUEST_EVENT_TYPE"] {
@@ -617,7 +612,7 @@ func faultDiagnostics(base string, display []string, faults []rules.Fault) []dia
 func label(base, display, path string) string {
 	where := filepath.Clean(display)
 	if filepath.IsAbs(where) {
-		if rel, err := filepath.Rel(base, where); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rel, err := filepath.Rel(base, where); err == nil && filepath.IsLocal(rel) {
 			where = rel
 		}
 	}

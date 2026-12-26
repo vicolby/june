@@ -233,8 +233,8 @@ type ParseError struct {
 // are reported under codes in this namespace, so a rule of the user's can never be mistaken for them.
 const reservedPrefix = "june"
 
-// Reserved reports whether id is in june's namespace: it starts with june, ignoring case. No rule can take such an id.
-func Reserved(id string) bool {
+// reserved reports whether id is in june's namespace: it starts with june, ignoring case. No rule can take such an id.
+func reserved(id string) bool {
 	return len(id) >= len(reservedPrefix) && strings.EqualFold(id[:len(reservedPrefix)], reservedPrefix)
 }
 
@@ -662,17 +662,13 @@ func writeConfig(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "sgconfig.yml"), []byte(isolatedConfig), 0o644)
 }
 
-// writeTreeConfig puts the configuration of the scan at the root of the staged tree, with the rules beside the tree.
-func writeTreeConfig(dir string) error {
-	return writeFile(filepath.Join(dir, treeDir, "sgconfig.yml"), []byte("ruleDirs: [../rules]\nutilDirs: [../utils]\n"))
-}
-
 // writeRules lays out the configuration in dir and every rule once, in the file named after its id.
 func (rs *RuleSet) writeRules(dir string) error {
 	if err := writeConfig(dir); err != nil {
 		return err
 	}
-	if err := writeTreeConfig(dir); err != nil {
+	// The scan's configuration sits at the root of the staged tree, with the rules beside the tree.
+	if err := writeFile(filepath.Join(dir, treeDir, "sgconfig.yml"), []byte("ruleDirs: [../rules]\nutilDirs: [../utils]\n")); err != nil {
 		return err
 	}
 	for _, r := range rs.docs {
@@ -693,16 +689,16 @@ func (rs *RuleSet) writeRules(dir string) error {
 // (a case-insensitive twin, a duplicate), is staged under a name of its own instead.
 func stageSource(tree, rel string, n int, source []byte) (string, error) {
 	if utf8.ValidString(rel) {
-		if err := writeNew(filepath.Join(tree, filepath.FromSlash(rel)), source); err == nil {
+		if err := WriteNew(filepath.Join(tree, filepath.FromSlash(rel)), source); err == nil {
 			return rel, nil
 		}
 	}
 	alt := fmt.Sprintf("%s/%d.py", altDir, n)
-	return alt, writeNew(filepath.Join(tree, filepath.FromSlash(alt)), source)
+	return alt, WriteNew(filepath.Join(tree, filepath.FromSlash(alt)), source)
 }
 
-// writeNew creates path and its directories, and fails when path already exists.
-func writeNew(path string, data []byte) error {
+// WriteNew creates path and its directories, and fails when path already exists.
+func WriteNew(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -908,7 +904,7 @@ func readRule(dir, name string) (entry, []Fault) {
 	if doc.ID == "" {
 		return entry{}, []Fault{{Path: name, Cause: "the rule has no id", Fix: "add an id such as MY001"}}
 	}
-	if Reserved(doc.ID) {
+	if reserved(doc.ID) {
 		f := reservedFault(doc.ID)
 		f.Path = name
 		return entry{}, []Fault{f}
@@ -1005,7 +1001,7 @@ func readStructureExamples(sidecar, id string, raw []byte, sx *structureEntry) *
 	for _, list := range [][][]string{ex.Valid, ex.Invalid} {
 		for _, files := range list {
 			for _, f := range files {
-				if f == "" || f != pathpkg.Clean(f) || pathpkg.IsAbs(f) || f == ".." || strings.HasPrefix(f, "../") || strings.HasSuffix(f, "/") {
+				if f == "" || f != pathpkg.Clean(f) || !filepath.IsLocal(filepath.FromSlash(f)) || strings.HasSuffix(f, "/") {
 					return fault(fmt.Sprintf("the example path %q is not a clean file path relative to the repository root", f), "write file paths such as app/orders/routes.py, without a leading or trailing / and without . or .. segments")
 				}
 			}
@@ -1255,14 +1251,14 @@ type stagedFile struct {
 // A destination that already exists is a duplicate rule id and is left untouched.
 func stage(scratch string, dirs []string, entries []entry, utils []utilEntry, only string) []Fault {
 	if err := writeConfig(scratch); err != nil {
-		return []Fault{general("the examples cannot be run", "make the rules directory readable")}
+		return []Fault{general("the examples cannot be run", "make the temporary directory writable")}
 	}
 	if err := os.MkdirAll(filepath.Join(scratch, testsDir), 0o755); err != nil {
-		return []Fault{general("the examples cannot be run", "make the rules directory readable")}
+		return []Fault{general("the examples cannot be run", "make the temporary directory writable")}
 	}
 	for _, u := range utils {
 		if err := os.WriteFile(filepath.Join(scratch, utilsDir, u.id+".yml"), []byte(u.text), 0o644); err != nil {
-			return []Fault{general("the examples cannot be run", "make the rules directory readable")}
+			return []Fault{general("the examples cannot be run", "make the temporary directory writable")}
 		}
 	}
 	var laid []stagedFile
@@ -1285,7 +1281,7 @@ func stage(scratch string, dirs []string, entries []entry, utils []utilEntry, on
 
 // lay copies src to a new file at dst. An existing dst is a duplicate of a rule already staged.
 func lay(src, dst string, e entry, laid *[]stagedFile) (Fault, bool) {
-	if err := copyFile(src, dst); err != nil {
+	if err := copyNew(src, dst); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return general("the examples cannot be run", "make the rules directory readable"), true
 		}
@@ -1310,13 +1306,13 @@ func lay(src, dst string, e entry, laid *[]stagedFile) (Fault, bool) {
 	return Fault{}, false
 }
 
-// copyFile writes dst as a new file. An existing destination is left untouched.
-func copyFile(src, dst string) error {
+// copyNew writes dst as a new file. An existing destination is left untouched.
+func copyNew(src, dst string) error {
 	b, err := os.ReadFile(src)
 	if err != nil {
 		return err
 	}
-	return writeNew(dst, b)
+	return WriteNew(dst, b)
 }
 
 // misbehavior is one example that ast-grep test reported.

@@ -92,7 +92,7 @@ func findProject(ctx context.Context, env Env) (project, *string) {
 			}
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			msg := defaultConfig + " is not a valid june config (" + oneLine(err.Error()) + "). Fix: keep one YAML document whose keys are rules (a list of directories), base (a git ref) and exclude (a list of globs)"
+			msg := defaultConfig + " is not a valid june config (" + strings.Join(strings.Fields(err.Error()), " ") + "). Fix: keep one YAML document whose keys are rules (a list of directories), base (a git ref) and exclude (a list of globs)"
 			return p, &msg
 		}
 	case errors.Is(err, fs.ErrNotExist):
@@ -161,7 +161,7 @@ func excludes(env Env, p project, req Request) (*excluder, *string) {
 			return nil, &msg
 		}
 		rel := path.Clean(filepath.ToSlash(arg))
-		if rel == ".." || strings.HasPrefix(rel, "../") {
+		if !isLocal(rel) {
 			msg := fmt.Sprintf("the path %q is outside the working directory. Fix: pass files or directories under the working directory, or run june from a directory that holds them", arg)
 			return nil, &msg
 		}
@@ -185,8 +185,6 @@ func badGlob(g string) *string {
 	msg := fmt.Sprintf("the exclude pattern %q is not a valid glob. Fix: write a path glob relative to the working directory, such as vendor/** or **/*_pb2.py", g)
 	return &msg
 }
-
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // excluder is the set of exclude globs and the paths a run is narrowed to.
 type excluder struct {
@@ -218,31 +216,14 @@ func (e *excluder) outside(file string) bool {
 func (e *excluder) matched(file string) bool {
 	segs := strings.Split(file, "/")
 	// A glob from --exclude is relative to the working directory, so it cannot name a path that leaves it.
-	if !outsideWorkDir(file) {
-		for n := 1; n <= len(segs); n++ {
-			for _, g := range e.globs {
-				if pathglob.Match(g, segs[:n]) {
-					return true
-				}
-			}
-		}
+	if isLocal(file) && pathglob.MatchesAnyPrefix(e.globs, segs) {
+		return true
 	}
-	full := rootSegments(e.prefix, segs)
-	for n := 1; n <= len(full); n++ {
-		for _, g := range e.rootGlobs {
-			if pathglob.Match(g, full[:n]) {
-				return true
-			}
-		}
-	}
-	return false
+	return pathglob.MatchesAnyPrefix(e.rootGlobs, rootSegments(e.prefix, segs))
 }
 
-// outsideWorkDir reports whether file, relative to the working directory, leaves that directory.
-func outsideWorkDir(file string) bool {
-	cleaned := path.Clean(file)
-	return cleaned == ".." || strings.HasPrefix(cleaned, "../")
-}
+// isLocal reports whether the slash-separated path p is relative and stays under the directory it is relative to.
+func isLocal(p string) bool { return filepath.IsLocal(filepath.FromSlash(p)) }
 
 // rootSegments is file, relative to the working directory, resolved against the repository root.
 func rootSegments(prefix, segs []string) []string {

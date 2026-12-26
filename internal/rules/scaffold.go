@@ -35,7 +35,7 @@ func Scaffold(dir, id string) ([]string, *Fault) {
 	case !ruleIDSyntax.MatchString(id):
 		f := general(fmt.Sprintf("%q is not a usable rule id", id), "use letters, digits, - and _, starting with a letter or digit, such as MY001")
 		return nil, &f
-	case Reserved(id):
+	case reserved(id):
 		f := reservedFault(id)
 		f.Dir = NoDir
 		return nil, &f
@@ -53,7 +53,7 @@ func Scaffold(dir, id string) ([]string, *Fault) {
 	files := []struct{ rel, body string }{{ruleRel, fmt.Sprintf(scaffoldRule, id)}, {exampleRel, fmt.Sprintf(scaffoldExamples, id)}}
 	var made []string
 	for _, f := range files {
-		if err := writeNew(filepath.Join(dir, f.rel), []byte(f.body)); err != nil {
+		if err := WriteNew(filepath.Join(dir, f.rel), []byte(f.body)); err != nil {
 			for _, m := range made {
 				_ = os.Remove(filepath.Join(dir, m)) // Best-effort cleanup of the half-written scaffold.
 			}

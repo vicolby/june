@@ -224,7 +224,7 @@ func TestVerifyNamesTheMisbehavingExamples(t *testing.T) {
 	got := r.Verify([][]string{ok, bad}, [][]string{bad, ok})
 	var lines []string
 	for _, m := range got {
-		lines = append(lines, fmt.Sprintf("%s #%d reported=%v", m.List, m.Index, m.Reported))
+		lines = append(lines, fmt.Sprintf("%s #%d reported=%v", m.List, m.Index, m.List == "valid"))
 	}
 	want := "valid #2 reported=true\ninvalid #2 reported=false"
 	if strings.Join(lines, "\n") != want {
