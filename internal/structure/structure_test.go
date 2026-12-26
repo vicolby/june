@@ -77,11 +77,11 @@ func TestDeletedRequiredFileTouchesTheDirectory(t *testing.T) {
 	}
 }
 
-func TestDeletingARequiredPathOutsideTheDirectoryTouchesIt(t *testing.T) {
+func TestDeletingARequiredPathOutsideTheDirectoryLeavesItLegacy(t *testing.T) {
 	r := parse(t, module)
 	files := []string{"app/orders/routes.py", "app/orders/schemas.py", "app/orders/service.py"}
 	got := check(t, r, files, nil, []string{"tests/orders/t.py"})
-	if want := "app/orders: missing tests/orders/"; got != want {
+	if want := "app/orders: missing tests/orders/ (legacy)"; got != want {
 		t.Errorf("findings = %q, want %q", got, want)
 	}
 }
@@ -259,5 +259,50 @@ func TestParseRefusals(t *testing.T) {
 		if !strings.Contains(bad.Cause, c.cause) || bad.Fix == "" {
 			t.Errorf("%s: cause = %q, fix = %q, want cause naming %q and a fix", c.name, bad.Cause, bad.Fix, c.cause)
 		}
+	}
+}
+
+func TestExternalChangesLeaveOldIncompleteModuleLegacy(t *testing.T) {
+	r := parse(t, module)
+	for name, changes := range map[string]structure.Changes{
+		"add":    {Added: []string{"tests/legacy/test_routes.py"}},
+		"delete": {Deleted: []string{"tests/legacy/test_old.py"}},
+		"rename": {Added: []string{"tests/legacy/test_routes.py"}, Deleted: []string{"tests/legacy/test_old.py"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := []string{"app/legacy/routes.py"}
+			files = append(files, changes.Added...)
+			fs, checked := r.Check(structure.NewTree(files), changes)
+			want := "app/legacy: missing app/legacy/schemas.py (legacy)\napp/legacy: missing app/legacy/service.py (legacy)"
+			if name == "delete" {
+				want += "\napp/legacy: missing tests/legacy/ (legacy)"
+			}
+			if got := show(fs); checked != 0 || got != want {
+				t.Errorf("checked = %d, findings = %q, want 0 and %q", checked, got, want)
+			}
+		})
+	}
+}
+
+func TestExtraEntryNewnessUsesItsPreviousKindAndExistence(t *testing.T) {
+	r := parse(t, "match: app/\nextra: error")
+	for _, tc := range []struct {
+		name                  string
+		files, added, deleted []string
+		want                  string
+	}{
+		{"old directory", []string{"app/helpers/old.py", "app/helpers/new.py"}, []string{"app/helpers/new.py"}, nil, "app/helpers: unexpected app/helpers/ (legacy)"},
+		{"old directory renamed child", []string{"app/helpers/new.py"}, []string{"app/helpers/new.py"}, []string{"app/helpers/old.py"}, "app/helpers: unexpected app/helpers/ (legacy)"},
+		{"old directory replaced children", []string{"app/helpers/a.py", "app/helpers/b.py"}, []string{"app/helpers/b.py", "app/helpers/a.py"}, []string{"app/helpers/old.py"}, "app/helpers: unexpected app/helpers/ (legacy)"},
+		{"new directory", []string{"app/helpers/a.py", "app/helpers/b.py"}, []string{"app/helpers/b.py", "app/helpers/a.py"}, nil, "app/helpers/a.py: unexpected app/helpers/"},
+		{"file becomes directory", []string{"app/helpers/new.py"}, []string{"app/helpers/new.py"}, []string{"app/helpers"}, "app/helpers/new.py: unexpected app/helpers/"},
+		{"directory becomes file", []string{"app/helpers"}, []string{"app/helpers"}, []string{"app/helpers/old.py"}, "app/helpers: unexpected app/helpers"},
+		{"old file", []string{"app/old.py", "app/new.py"}, []string{"app/new.py"}, nil, "app/new.py: unexpected app/new.py\napp/old.py: unexpected app/old.py (legacy)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := check(t, r, tc.files, tc.added, tc.deleted); got != tc.want {
+				t.Errorf("findings = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

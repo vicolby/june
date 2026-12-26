@@ -407,10 +407,9 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 			ordinary = append(ordinary, e)
 		}
 	}
-	// With no ast-grep rule to verify there is no ast-grep to run, unless the named structure rule leaves the others unexamined.
-	if len(ordinary) > 0 {
+	if len(ordinary) > 0 || len(utils) > 0 {
 		namesOrdinary := only == "" || slices.ContainsFunc(ordinary, func(e entry) bool { return e.id == only })
-		if faults := verify(ctx, bin, dirs, ordinary, utils, only, !namesOrdinary); len(faults) > 0 {
+		if faults := verify(ctx, bin, dirs, ordinary, utils, only, len(ordinary) == 0 || !namesOrdinary); len(faults) > 0 {
 			return nil, faults
 		}
 	}

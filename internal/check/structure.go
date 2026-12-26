@@ -28,14 +28,10 @@ type structureVerdict struct {
 // The returned message is a complete "<cause>. Fix: <instruction>" refusal.
 func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc scope, skip *excluder, rs *rules.RuleSet) (structureVerdict, *string, error) {
 	var v structureVerdict
-	var files []string
-	var paths pathChanges
+	files, paths := sc.files, sc.paths
 	var bad *string
 	var err error
-	if sc.diffs != nil {
-		files, paths, bad, err = gitStructure(ctx, env, *sc.diffs)
-	} else {
-		paths = sc.paths
+	if files == nil {
 		files, bad, err = worktreeFiles(ctx, env, proj)
 	}
 	if bad != nil || err != nil {

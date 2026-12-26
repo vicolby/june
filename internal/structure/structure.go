@@ -344,7 +344,7 @@ type changed struct {
 	firstAdded map[string]string
 }
 
-func index(c Changes) changed {
+func index(t *Tree, c Changes) changed {
 	ch := changed{touched: map[string]bool{}, firstAdded: map[string]string{}}
 	// walk visits p and every directory above it.
 	walk := func(p string, visit func(string)) {
@@ -357,9 +357,11 @@ func index(c Changes) changed {
 			p = p[:i]
 		}
 	}
+	addedPaths := map[string]bool{}
 	added := slices.Clone(c.Added)
 	sort.Strings(added)
 	for _, p := range added {
+		addedPaths[p] = true
 		walk(p, func(q string) {
 			ch.touched[q] = true
 			if _, seen := ch.firstAdded[q]; !seen {
@@ -370,44 +372,52 @@ func index(c Changes) changed {
 	for _, p := range c.Deleted {
 		walk(p, func(q string) { ch.touched[q] = true })
 	}
+	before := slices.Clone(c.Deleted)
+	var retain func(*node, string)
+	retain = func(n *node, p string) {
+		if n.file && !addedPaths[p] {
+			before = append(before, p)
+		}
+		for name, kid := range n.kids {
+			retain(kid, join(p, name))
+		}
+	}
+	retain(t.root, "")
+	old := NewTree(before)
+	for p := range ch.firstAdded {
+		prev, now := old.find(p), t.find(p)
+		if prev != nil && now != nil && prev.isDir() == now.isDir() {
+			delete(ch.firstAdded, p)
+		}
+	}
 	return ch
 }
 
-// Check judges every directory the rule matches in t against the change c. checked counts the matched directories
-// the change touched: a directory is touched when a path was added or deleted under it, or under a path it requires.
+// Check judges every directory the rule matches in t against the change c.
 // Findings in a touched directory are the change's to fix, except an entry the change did not add, which is legacy;
 // every finding in a directory the change did not touch is legacy. Findings are sorted.
 func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
-	ch := index(c)
+	ch := index(t, c)
 	t.root.walk(r.match, "", nil, func(dir string, n *node, binds map[string]string) {
 		if r.ignored(dir) {
 			return
 		}
-		type need struct {
-			abs      string
-			required requirement
-		}
-		var needs []need
 		touched := ch.touched[dir]
-		inside := map[string]bool{}
-		for _, req := range r.require {
-			abs := resolve(req, dir, binds)
-			needs = append(needs, need{abs, req})
-			touched = touched || ch.touched[abs]
-			if rel, ok := strings.CutPrefix(abs, dir+"/"); ok {
-				inside[strings.SplitN(rel, "/", 2)[0]] = true
-			}
-		}
 		if touched {
 			checked++
 		}
-		for _, nd := range needs {
-			k := t.find(nd.abs)
-			if nd.required.dir && k != nil && k.isDir() || !nd.required.dir && k != nil && k.file {
+		inside := map[string]bool{}
+		for _, req := range r.require {
+			abs := resolve(req, dir, binds)
+			if rel, ok := strings.CutPrefix(abs, dir+"/"); ok {
+				inside[strings.SplitN(rel, "/", 2)[0]] = true
+			}
+			k := t.find(abs)
+			if req.dir && k != nil && k.isDir() || !req.dir && k != nil && k.file {
 				continue
 			}
-			entry := nd.abs
-			if nd.required.dir {
+			entry := abs
+			if req.dir {
 				entry += "/"
 			}
 			findings = append(findings, Finding{Path: dir, Missing: entry, Legacy: !touched})

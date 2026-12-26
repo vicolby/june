@@ -126,12 +126,12 @@ func TestDeletedRequiredFileFails(t *testing.T) {
 	expect(t, against(t, env, "main"), 1, "app/orders:1:1: LAYOUT01 missing app/orders/service.py. "+moduleMsg+"\n  note: Every module is laid out the same way.\n")
 }
 
-func TestDeletingTheMirroredTestsFails(t *testing.T) {
+func TestDeletingOnlyTheMirroredTestsDoesNotActivateTheModule(t *testing.T) {
 	t.Parallel()
 	env := layout(t, nil)
 	remove(t, env, "tests/orders/test_service.py")
 	commit(t, env)
-	expect(t, against(t, env, "main"), 1, "app/orders:1:1: LAYOUT01 missing tests/orders/. "+moduleMsg+"\n  note: Every module is laid out the same way.\n")
+	expect(t, against(t, env, "main"), 0, "")
 }
 
 func TestEditingARequiredFileTouchesNothing(t *testing.T) {
@@ -408,4 +408,125 @@ func TestOldExtraEntryDoesNotFailWhenAnotherIsAdded(t *testing.T) {
 	write(t, filepath.Join(env.Dir, "app/orders/models.py"), "x = 1\n")
 	commit(t, env)
 	expect(t, against(t, env, "main"), 0, "")
+}
+
+func TestStructureNormalizesDeletedRequiredIndexEntries(t *testing.T) {
+	for _, flag := range []string{"assume-unchanged", "core.ignorestat"} {
+		for _, name := range []string{"app/orders/service.py", "app/orders/manifest.json"} {
+			t.Run(flag+"/"+name, func(t *testing.T) {
+				env := layout(t, map[string]string{
+					"app/orders/manifest.json":                 "{}\n",
+					".june/rules/LAYOUT01.yml":                 strings.Replace(layoutRules[".june/rules/LAYOUT01.yml"], "service.py,", "service.py, manifest.json,", 1),
+					".june/rules/rule-tests/LAYOUT01-test.yml": strings.ReplaceAll(layoutRules[".june/rules/rule-tests/LAYOUT01-test.yml"], "tests/orders/test_service.py]", "app/orders/manifest.json, tests/orders/test_service.py]"),
+				})
+				if flag == "core.ignorestat" {
+					git(t, env.Dir, "config", flag, "true")
+					git(t, env.Dir, "update-index", "--really-refresh")
+				} else {
+					git(t, env.Dir, "update-index", "--"+flag, "--", name)
+				}
+				indexPath := filepath.Join(env.Dir, ".git", "index")
+				before, err := os.ReadFile(indexPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				remove(t, env, name)
+				for _, dir := range []string{env.Dir, filepath.Join(env.Dir, "app")} {
+					res := against(t, check.Env{Dir: dir}, "main")
+					if res.Exit != 1 || !strings.Contains(string(res.Out), "LAYOUT01 missing "+name+".") {
+						t.Errorf("Exit = %d, Out =\n%s\nwant the required deletion reported from %s", res.Exit, res.Out, dir)
+					}
+				}
+				after, err := os.ReadFile(indexPath)
+				if err != nil || string(after) != string(before) {
+					t.Fatalf("structure check changed the caller's index: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestExternalChangesLeaveOldIncompleteModuleSilent(t *testing.T) {
+	for _, action := range []string{"add", "delete", "rename"} {
+		t.Run(action, func(t *testing.T) {
+			env := layout(t, map[string]string{"app/legacy/routes.py": "x = 1\n", "tests/legacy/test_old.py": "x = 1\n"})
+			switch action {
+			case "add":
+				write(t, filepath.Join(env.Dir, "tests/legacy/test_routes.py"), "x = 1\n")
+			case "delete":
+				remove(t, env, "tests/legacy/test_old.py")
+			case "rename":
+				git(t, env.Dir, "mv", "tests/legacy/test_old.py", "tests/legacy/test_routes.py")
+			}
+			commit(t, env)
+			res := against(t, env, "main")
+			expect(t, res, 0, "")
+			if strings.Contains(summaryOf(res), "structure:") {
+				t.Errorf("summary = %q, want no matched directories activated", summaryOf(res))
+			}
+		})
+	}
+}
+
+func TestExistingExtraDirectoryRemainsLegacyAfterDescendantChanges(t *testing.T) {
+	for _, action := range []string{"add", "rename", "replace"} {
+		t.Run(action, func(t *testing.T) {
+			env := layout(t, map[string]string{
+				"app/helpers/old.py":       "x = 1\n",
+				".june/rules/LAYOUT01.yml": strings.Replace(layoutRules[".june/rules/LAYOUT01.yml"], "ignores: [app/core]", "ignores: [app/core, app/helpers]", 1),
+				".june/rules/LAYOUT02.yml": strings.Replace(strings.Replace(layoutRules[".june/rules/LAYOUT02.yml"], "severity: warning", "severity: error", 1), `allow: [__init__.py, "*/"]`, "allow: [__init__.py, orders/]", 1),
+			})
+			if action == "rename" {
+				git(t, env.Dir, "mv", "app/helpers/old.py", "app/helpers/new.py")
+			} else {
+				write(t, filepath.Join(env.Dir, "app/helpers/new.py"), "x = 1\n")
+				if action == "replace" {
+					remove(t, env, "app/helpers/old.py")
+				}
+			}
+			commit(t, env)
+			expect(t, against(t, env, "main"), 0, "")
+			res, err := check.Change(context.Background(), env, legacyRequest("main"))
+			if err != nil || res.Exit != 0 || !strings.Contains(string(res.Out), "legacy: app/helpers:1:1: LAYOUT02 unexpected app/helpers/.") {
+				t.Errorf("legacy = %d, %s, %v, want the old directory listed as information", res.Exit, res.Out, err)
+			}
+		})
+	}
+}
+
+func TestStructurePreservesSparseRequiredFiles(t *testing.T) {
+	env := layout(t, nil)
+	git(t, env.Dir, "sparse-checkout", "init", "--no-cone")
+	git(t, env.Dir, "sparse-checkout", "set", "--no-cone", "/.june/", "/app/main.py", "/app/orders/routes.py", "/app/orders/schemas.py", "/tests/")
+	missing := filepath.Join(env.Dir, "app/orders/service.py")
+	if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+		t.Fatalf("required file is not absent from sparse checkout: %v", err)
+	}
+	write(t, filepath.Join(env.Dir, "app/orders/models.py"), "x = 1\n")
+	indexPath := filepath.Join(env.Dir, ".git", "index")
+	before, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, against(t, env, "main"), 0, "")
+	after, err := os.ReadFile(indexPath)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("structure check changed the sparse index: %v", err)
+	}
+	if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+		t.Fatalf("structure check restored a sparse file: %v", err)
+	}
+}
+
+func TestStructureRefRangeUsesItsCommitTree(t *testing.T) {
+	env := layout(t, nil)
+	remove(t, env, "app/orders/service.py")
+	commit(t, env)
+	tip := revParse(t, env.Dir, "HEAD")
+	write(t, filepath.Join(env.Dir, "app/orders/service.py"), "x = 1\n")
+	refs := hook(env, map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": tip})
+	res := infer(t, refs)
+	if res.Exit != 1 || !strings.Contains(string(res.Out), "LAYOUT01 missing app/orders/service.py.") {
+		t.Errorf("Exit = %d, Out =\n%s\nwant the committed deletion despite the restored worktree file", res.Exit, res.Out)
+	}
 }

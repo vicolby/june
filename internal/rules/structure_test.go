@@ -219,3 +219,41 @@ func TestStructureRulesAreNotWrittenForAstGrep(t *testing.T) {
 		t.Errorf("Scan = %+v, %v, want no matches and no error", scanned, err)
 	}
 }
+
+func TestStructureOnlyRulesValidateUtilities(t *testing.T) {
+	for _, only := range []string{"", "STRUCT01"} {
+		for name, utility := range map[string]string{
+			"valid":    "id: helper\nlanguage: python\nrule: {kind: list}\n",
+			"language": "id: helper\nlanguage: unsupported\nrule: {kind: list}\n",
+			"matcher":  "id: helper\nlanguage: python\nrule: {kind: list, bogus: 1}\n",
+		} {
+			t.Run(only+"/"+name, func(t *testing.T) {
+				dir := rulesDir(t, map[string]string{
+					"STRUCT01.yml": moduleRule, "rule-tests/STRUCT01-test.yml": moduleExamples,
+					"utils/helper.yml": utility,
+				})
+				var rs *rules.RuleSet
+				var faults []rules.Fault
+				if only == "" {
+					rs, faults = rules.Load(context.Background(), dir)
+				} else {
+					rs, faults = rules.LoadRule(context.Background(), only, dir)
+				}
+				if name != "valid" {
+					if rs != nil || len(faults) == 0 {
+						t.Fatalf("Load = %v, %+v, want invalid utility refused", rs, faults)
+					}
+					return
+				}
+				if rs == nil || len(faults) != 0 {
+					t.Fatalf("Load = %v, %+v, want valid utility accepted", rs, faults)
+				}
+				root := t.TempDir()
+				write(t, filepath.Join(root, "a.py"), "x = [1]\n")
+				if _, err := rs.Scan(context.Background(), root, "", []string{"a.py"}); err != nil {
+					t.Fatalf("verified rule set cannot scan: %v", err)
+				}
+			})
+		}
+	}
+}
