@@ -145,17 +145,17 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		showHelp = true
 		return nil
 	}
-	fs.BoolFunc("help", "print this help", requestHelp)
-	fs.BoolFunc("h", "print this help", requestHelp)
-	showVersion := fs.Bool("version", false, "print the version")
-	base := fs.String("base", "", "git ref; judge lines changed since its merge base with HEAD")
-	changedLines := fs.String("changed-lines", "", "file of touched lines, path:7 or path:7-12 per line; - reads stdin")
-	format := fs.String("format", "", "output format: text, json, sarif, github or gitlab")
-	ignoreSpace := fs.Bool("ignore-whitespace", false, "do not count a line whose only change is whitespace as touched (git diff -w)")
-	legacy := fs.Bool("legacy", false, "also list violations on untouched lines, information only")
-	var rulesDirs, excludes dirList
-	fs.Var(&rulesDirs, "rules", "rules directory, repeatable (default ./.june/rules)")
-	fs.Var(&excludes, "exclude", "path glob to keep out of the check, repeatable")
+	fs.BoolFunc("help", "", requestHelp)
+	fs.BoolFunc("h", "", requestHelp)
+	showVersion := fs.Bool("version", false, "")
+	base := fs.String("base", "", "")
+	changedLines := fs.String("changed-lines", "", "")
+	format := fs.String("format", "", "")
+	ignoreSpace := fs.Bool("ignore-whitespace", false, "")
+	legacy := fs.Bool("legacy", false, "")
+	var rulesDirs, excludes stringList
+	fs.Var(&rulesDirs, "rules", "")
+	fs.Var(&excludes, "exclude", "")
 	if err := fs.Parse(args); err != nil {
 		return usageError(stderr, err.Error())
 	}
@@ -224,7 +224,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 func initProject(ctx context.Context, args []string, stdout, stderr io.Writer, env check.Env) int {
 	fs := flag.NewFlagSet("june init", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	ci := fs.String("ci", "github", "CI provider: github or gitlab")
+	ci := fs.String("ci", "github", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, initUsage)
@@ -243,10 +243,10 @@ func initProject(ctx context.Context, args []string, stdout, stderr io.Writer, e
 func verify(ctx context.Context, args []string, stdout, stderr io.Writer, env check.Env) int {
 	fs := flag.NewFlagSet("june verify", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var rulesDirs dirList
-	fs.Var(&rulesDirs, "rules", "rules directory, repeatable (default ./.june/rules)")
-	rule := fs.String("rule", "", "verify the examples of this rule id only")
-	format := fs.String("format", "", "output format: text, json, sarif, github or gitlab")
+	var rulesDirs stringList
+	fs.Var(&rulesDirs, "rules", "")
+	rule := fs.String("rule", "", "")
+	format := fs.String("format", "", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, verifyUsage)
@@ -273,8 +273,8 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer, env ch
 func newRule(ctx context.Context, args []string, stdout, stderr io.Writer, env check.Env) int {
 	fs := flag.NewFlagSet("june new", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var rulesDirs dirList
-	fs.Var(&rulesDirs, "rules", "rules directory (default ./.june/rules)")
+	var rulesDirs stringList
+	fs.Var(&rulesDirs, "rules", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, newUsage)
@@ -289,12 +289,12 @@ func newRule(ctx context.Context, args []string, stdout, stderr io.Writer, env c
 	return finish(env.Dir, stdout, stderr, res, err)
 }
 
-// dirList is a repeatable directory flag that keeps the order given.
-type dirList []string
+// stringList is a repeatable string flag that keeps the order given.
+type stringList []string
 
-func (d *dirList) String() string { return strings.Join(*d, ",") }
+func (d *stringList) String() string { return strings.Join(*d, ",") }
 
-func (d *dirList) Set(v string) error {
+func (d *stringList) Set(v string) error {
 	*d = append(*d, v)
 	return nil
 }

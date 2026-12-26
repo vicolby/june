@@ -112,7 +112,7 @@ func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, pathCha
 		if skip.excluded(skip.fromRoot(f)) {
 			continue
 		}
-		if !fileExists(proj.dir, f) {
+		if !isRegularFile(proj.dir, f) {
 			return fail("changed-lines names %s, which is not a file in the tree. Fix: regenerate the list from the current tree", f)
 		}
 	}
@@ -165,13 +165,13 @@ func parseEntry(line string) (string, span, error) {
 
 func cleanEntryPath(file string) (string, error) {
 	clean := path.Clean(filepath.ToSlash(file))
-	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+	if !isLocal(clean) {
 		return "", fmt.Errorf("the path is not inside the repository")
 	}
 	return clean, nil
 }
 
-func fileExists(dir, rel string) bool {
+func isRegularFile(dir, rel string) bool {
 	info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
 	return err == nil && info.Mode().IsRegular()
 }

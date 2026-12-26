@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -164,7 +163,7 @@ func Init(ctx context.Context, env Env, req InitRequest) (Result, error) {
 	}
 	for _, f := range files {
 		p := filepath.Join(root, filepath.FromSlash(f.rel))
-		err := writeFile(p, []byte(f.body))
+		err := rules.WriteNew(p, []byte(f.body))
 		switch {
 		case errors.Is(err, fs.ErrExist):
 			fmt.Fprintf(&b, "kept %s (exists)\n", show(p))
@@ -183,23 +182,4 @@ func Init(ctx context.Context, env Env, req InitRequest) (Result, error) {
 		b.WriteString("next: run june verify to verify the preserved rules\n")
 	}
 	return Result{Out: []byte(b.String())}, nil
-}
-
-// writeFile creates path and its directories. An existing file is fs.ErrExist.
-func writeFile(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(data)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		_ = os.Remove(path)
-	}
-	return werr
 }

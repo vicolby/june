@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -251,11 +250,7 @@ func codeQuality(sorted []Diagnostic) []byte {
 		}
 		report = append(report, e)
 	}
-	data, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		panic("diag: code quality report is not marshalable: " + err.Error()) // strings and ints always marshal
-	}
-	return append(data, '\n')
+	return marshal(report)
 }
 
 // fingerprints hashes each diagnostic's repository-root path, rule, authored text and ordinal among identical ones

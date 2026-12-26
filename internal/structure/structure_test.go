@@ -224,14 +224,17 @@ func TestVerifyNamesTheMisbehavingExamples(t *testing.T) {
 	got := r.Verify([][]string{ok, bad}, [][]string{bad, ok})
 	var lines []string
 	for _, m := range got {
-		lines = append(lines, fmt.Sprintf("%s #%d reported=%v", m.List, m.Index, m.Reported))
+		lines = append(lines, fmt.Sprintf("%s #%d", m.List, m.Index))
 	}
-	want := "valid #2 reported=true\ninvalid #2 reported=false"
+	want := "valid #2\ninvalid #2"
 	if strings.Join(lines, "\n") != want {
-		t.Errorf("misbehaving =\n%s\nwant\n%s", strings.Join(lines, "\n"), want)
+		t.Fatalf("misbehaving =\n%s\nwant\n%s", strings.Join(lines, "\n"), want)
 	}
 	if !strings.Contains(got[0].Detail, "missing app/a/schemas.py") {
-		t.Errorf("Detail = %q, want the first finding", got[0].Detail)
+		t.Errorf("valid Detail = %q, want the first finding", got[0].Detail)
+	}
+	if got[1].Detail != "" {
+		t.Errorf("invalid Detail = %q, want none", got[1].Detail)
 	}
 }
 

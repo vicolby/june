@@ -147,7 +147,7 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	for _, p := range came {
 		inBase[p] = true
 	}
-	files, _ = reconcileEntries(sortedKeys(inBase), proven)
+	files, _ = reconcileEntries(slices.Sorted(maps.Keys(inBase)), proven)
 	after := map[string]bool{}
 	for _, p := range files {
 		after[p] = true
@@ -155,7 +155,7 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 			paths.added = append(paths.added, p)
 		}
 	}
-	for _, p := range sortedKeys(before) {
+	for _, p := range slices.Sorted(maps.Keys(before)) {
 		if !after[p] {
 			paths.deleted = append(paths.deleted, p)
 		}
@@ -248,8 +248,8 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 		}
 	}
 	files, removed := reconcileEntries(files, proven)
-	paths.deleted = compact(append(paths.deleted, removed...))
-	return compact(files), nil, nil, nil
+	paths.deleted = sortUnique(append(paths.deleted, removed...))
+	return sortUnique(files), nil, nil, nil
 }
 
 // gitEntry spells a path git lists with its mode as a structure entry: a gitlink, a nested repository, is a directory.
@@ -302,20 +302,11 @@ func lstatWorktree(root, name string, skip *excluder) (info fs.FileInfo, exclude
 	return info, false, nil
 }
 
-func compact(files []string) []string {
+func sortUnique(files []string) []string {
 	sort.Strings(files)
 	return slices.Compact(files)
 }
 
 func splitNUL(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == 0 })
-}
-
-func sortedKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }

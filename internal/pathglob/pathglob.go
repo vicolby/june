@@ -53,3 +53,16 @@ func Match(glob, segs []string) bool {
 	}
 	return len(segs) == 0
 }
+
+// MatchesAnyPrefix reports whether any of the parsed globs matches a non-empty leading run of segs,
+// that is the path itself or a directory above it.
+func MatchesAnyPrefix(globs [][]string, segs []string) bool {
+	for n := 1; n <= len(segs); n++ {
+		for _, g := range globs {
+			if Match(g, segs[:n]) {
+				return true
+			}
+		}
+	}
+	return false
+}

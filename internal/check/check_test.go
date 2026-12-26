@@ -696,7 +696,7 @@ func astGrepVersion(t *testing.T) string {
 func TestRulesVerifiesEveryExample(t *testing.T) {
 	t.Parallel()
 	env := tree(t, nil)
-	res, err := check.Rules(context.Background(), env, nil)
+	res, err := check.Verify(context.Background(), env, check.VerifyRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +758,7 @@ func TestRulesFaultsRefuseVerifyAndRunAlike(t *testing.T) {
 			write(t, filepath.Join(dir, "app.py"), "x = [1]\n")
 			env := check.Env{Dir: dir}
 
-			verified, err := check.Rules(context.Background(), env, []string{"rules"})
+			verified, err := check.Verify(context.Background(), env, check.VerifyRequest{Rules: []string{"rules"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -781,14 +781,14 @@ func TestRulesCancelledContextIsAnError(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := check.Rules(ctx, tree(t, nil), nil); !errors.Is(err, context.Canceled) {
+	if _, err := check.Verify(ctx, tree(t, nil), check.VerifyRequest{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
 
 func TestRulesEmptyEnvDirIsAnError(t *testing.T) {
 	t.Parallel()
-	if _, err := check.Rules(context.Background(), check.Env{}, nil); err == nil {
+	if _, err := check.Verify(context.Background(), check.Env{}, check.VerifyRequest{}); err == nil {
 		t.Error("err = nil, want an error")
 	}
 }
@@ -842,7 +842,7 @@ func TestRulesAcrossDirectoriesNameBothFilesOnDuplicateID(t *testing.T) {
 	if res.Exit != 2 || string(res.Out) != want {
 		t.Errorf("Exit = %d, Out = %q, want 2 and %q", res.Exit, res.Out, want)
 	}
-	verified, err := check.Rules(context.Background(), env, []string{"one", "two"})
+	verified, err := check.Verify(context.Background(), env, check.VerifyRequest{Rules: []string{"one", "two"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -869,7 +869,7 @@ func TestCaseVariantRuleIDsAreDuplicates(t *testing.T) {
 		if res.Exit != 2 || string(res.Out) != tc.want {
 			t.Errorf("dirs %v: Exit = %d, Out = %q, want 2 and %q", tc.dirs, res.Exit, res.Out, tc.want)
 		}
-		verified, err := check.Rules(context.Background(), env, tc.dirs)
+		verified, err := check.Verify(context.Background(), env, check.VerifyRequest{Rules: tc.dirs})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -898,7 +898,7 @@ func TestAbsoluteRulesDirectoriesWithTheSameBaseNameStayDistinct(t *testing.T) {
 	if res.Exit != 2 || string(res.Out) != want {
 		t.Errorf("Exit = %d, Out = %q, want 2 and %q", res.Exit, res.Out, want)
 	}
-	verified, err := check.Rules(context.Background(), env, []string{shared, local})
+	verified, err := check.Verify(context.Background(), env, check.VerifyRequest{Rules: []string{shared, local}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +925,7 @@ func TestRulesRepeatedSameDirectoryCountsOnce(t *testing.T) {
 	env := tree(t, map[string]string{"app.py": "def f(a=[]): pass\n"})
 	res := changeWith(t, env, []string{".june/rules", "./.june/rules", ".june/../.june/rules"}, "app.py:1\n")
 	expect(t, res, 1, "app.py:1:9: "+py012)
-	verified, err := check.Rules(context.Background(), env, []string{".june/rules", ".june/rules/"})
+	verified, err := check.Verify(context.Background(), env, check.VerifyRequest{Rules: []string{".june/rules", ".june/rules/"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -938,7 +938,7 @@ func TestRulesCountsSumAcrossDirectories(t *testing.T) {
 	t.Parallel()
 	env := tree(t, nil)
 	lst01(t, filepath.Join(env.Dir, "shared"), "LST01.yml", "LST01", "No lists.")
-	res, err := check.Rules(context.Background(), env, []string{".june/rules", "shared"})
+	res, err := check.Verify(context.Background(), env, check.VerifyRequest{Rules: []string{".june/rules", "shared"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1106,7 +1106,7 @@ func TestOldASTGrepIsRefused(t *testing.T) {
 	t.Setenv("PATH", bin)
 	want := "june: error: ast-grep 0.40.0 is older than the oldest supported version " + rules.MinVersion +
 		". Fix: install ast-grep " + rules.PinnedVersion + " or newer, for example npm install --global @ast-grep/cli@" + rules.PinnedVersion + "\n"
-	verified, err := check.Rules(context.Background(), env, nil)
+	verified, err := check.Verify(context.Background(), env, check.VerifyRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

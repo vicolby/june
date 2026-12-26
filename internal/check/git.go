@@ -307,7 +307,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 		if ctx.Err() != nil {
 			return nil, scope{}, nil, ctx.Err()
 		}
-		return refuse("git could not diff against the merge base with %q (%v). Fix: run git diff %s to see why", sc.base, err, sc.base)
+		return refuse("%s", mergeBaseDiffFailure(sc.base, err))
 	}
 	// The names are all the patch needs to be told. Each Python destination has one source that the
 	// full diff paired it with, or none; a patch limited to Python files can pair it otherwise,
@@ -351,7 +351,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 				if ctx.Err() != nil {
 					return nil, scope{}, nil, ctx.Err()
 				}
-				return refuse("git could not diff against the merge base with %q (%v). Fix: run git diff %s to see why", sc.base, err, sc.base)
+				return refuse("%s", mergeBaseDiffFailure(sc.base, err))
 			}
 			parsed = parsePatch(patch)
 			got = renamedFrom(patch)
@@ -385,7 +385,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 				if ctx.Err() != nil {
 					return nil, scope{}, nil, ctx.Err()
 				}
-				return refuse("git could not diff against the merge base with %q (%v). Fix: run git diff %s to see why", sc.base, err, sc.base)
+				return refuse("%s", mergeBaseDiffFailure(sc.base, err))
 			}
 			// Git pairs renames across every pathspec of one process, so a file in the batch can take
 			// the source of another. A pairing that is not the full diff's is diffed again with no
@@ -407,7 +407,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 					if ctx.Err() != nil {
 						return nil, scope{}, nil, ctx.Err()
 					}
-					return refuse("git could not diff against the merge base with %q (%v). Fix: run git diff %s to see why", sc.base, err, sc.base)
+					return refuse("%s", mergeBaseDiffFailure(sc.base, err))
 				}
 				if s, ok := parsePatch(alone)[r.to]; ok {
 					parsed[r.to] = s
@@ -424,7 +424,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 			if ctx.Err() != nil {
 				return nil, scope{}, nil, ctx.Err()
 			}
-			return refuse("git could not diff against the merge base with %q (%v). Fix: run git diff %s to see why", sc.base, err, sc.base)
+			return refuse("%s", mergeBaseDiffFailure(sc.base, err))
 		}
 		post = parseRaw(raw)
 	}
@@ -622,7 +622,7 @@ func indexFlags(ctx context.Context, env Env, root, prefix string, skip *exclude
 		if tag != 'S' && tag != 's' && !assumed {
 			continue
 		}
-		_, name, _ := strings.Cut(entry, "\t")
+		meta, name, _ := strings.Cut(entry, "\t")
 		if tag == 'S' || tag == 's' {
 			_, excluded, err := lstatWorktree(root, path.Join(prefix, name), skip)
 			if excluded {
@@ -636,15 +636,14 @@ func indexFlags(ctx context.Context, env Env, root, prefix string, skip *exclude
 				return refuse("sparse file %q cannot be inspected. Fix: check its permissions and run june again", name)
 			}
 		}
-		flagged = append(flagged, metaOf(entry)+"\t"+path.Join(prefix, name))
+		flagged = append(flagged, meta+"\t"+path.Join(prefix, name))
 	}
 	return absent, flagged, nil, nil
 }
 
-// metaOf is the "mode sha stage" part of an index line.
-func metaOf(entry string) string {
-	meta, _, _ := strings.Cut(entry, "\t")
-	return meta
+// mergeBaseDiffFailure is the refusal for a diff against the merge base with base that git could not run.
+func mergeBaseDiffFailure(base string, err error) string {
+	return fmt.Sprintf("git could not diff against the merge base with %q (%v). Fix: run git diff %s to see why", base, err, base)
 }
 
 // overlayIndex returns env pointing at a private copy of the caller's index, which keeps its stat cache,
