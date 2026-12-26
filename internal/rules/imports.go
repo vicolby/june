@@ -1,0 +1,514 @@
+package rules
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	pathpkg "path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/vicolby/june/internal/imports"
+)
+
+// importsEntry is an imports rule and what a finding of it says.
+type importsEntry struct {
+	rule     *imports.Rule
+	message  string
+	fails    bool
+	examples importsExamples
+}
+
+// importsRule is a verified imports rule with the words of its findings.
+type importsRule struct {
+	id, message string
+	fails       bool
+	meta        ruleMeta
+	rule        *imports.Rule
+}
+
+// importsExamples are the virtual repositories of an imports rule.
+type importsExamples struct {
+	ID      string
+	Valid   []importsExample
+	Invalid []importsExample
+}
+
+// importsExample is a repository in which every file is new and every line is touched.
+type importsExample struct {
+	files   map[string]string
+	reports []string // path:line, only for an invalid example; empty means any finding is enough
+}
+
+// names are the files of the example, sorted.
+func (e importsExample) names() []string {
+	names := make([]string, 0, len(e.files))
+	for name := range e.files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// HasImports reports whether the set holds imports rules, which Scan does not run and Imports does.
+func (rs *RuleSet) HasImports() bool { return len(rs.imports) > 0 }
+
+// Position is a line of a file, the first line of an import statement.
+type Position struct {
+	File string
+	Line int
+}
+
+// Missed is an import statement that resolved to no file, though the file it names would exist under another directory
+// above the importer: a source root is probably missing from the configuration.
+type Missed struct {
+	Position
+	// Dirs are those directories, sorted, "." for the repository root.
+	Dirs []string
+}
+
+// ImportsRequest asks for the imports rules to judge files.
+type ImportsRequest struct {
+	// Root is the directory the files are read from. At is where it sits under the repository root, slash-separated
+	// with a trailing slash, "" when it is the root. Files are slash-separated paths relative to Root.
+	Root, At string
+	Files    []string
+	// Tree is the repository-root path of every file that exists after the change; it is what imports resolve against.
+	Tree []string
+	// Roots are the repository-root directories absolute imports resolve against; none means the repository root.
+	Roots []string
+}
+
+// ImportsScan is what the imports rules found in the files of a request.
+type ImportsScan struct {
+	// Matches are the findings, one per statement and rule, in the order Scan reports matches. File is relative to Root.
+	Matches []Match
+	// Judged lists the first line of every import statement of the files that at least one rule judged.
+	Judged []Position
+	// Missed lists the statements that resolved to no file but would resolve under another directory.
+	Missed []Missed
+	// EmptyRoots are the configured roots that hold no file of the repository.
+	EmptyRoots []string
+}
+
+// Imports judges the import statements of the files with every imports rule. It reads only the files a rule judges and
+// every statement of them, so the caller can tell the lines a change touched from the lines it did not. A file that cannot
+// be read as text is left out here, as Scan reports it. A file that cannot be read at all is a ReadError.
+func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan, error) {
+	var files []string
+	for _, f := range req.Files {
+		if filepath.Ext(f) == pythonExtension && slices.ContainsFunc(rs.imports, func(r importsRule) bool { return r.rule.Judges(req.At + f) }) {
+			files = append(files, f)
+		}
+	}
+	var out ImportsScan
+	if len(files) == 0 {
+		return out, nil
+	}
+	statements, err := rs.extract(ctx, req.Root, req.At, files)
+	if err != nil {
+		return ImportsScan{}, err
+	}
+	resolver := imports.NewResolver(req.Tree, req.Roots)
+	for _, f := range files {
+		for _, st := range statements[f] {
+			targets := resolver.Resolve(st)
+			judged := false
+			for _, r := range rs.imports {
+				if !r.rule.Judges(st.File) || r.rule.Skips(st) {
+					continue
+				}
+				judged = true
+				if bad := r.rule.Violations(st, targets); len(bad) > 0 {
+					meta := rs.meta[r.id]
+					out.Matches = append(out.Matches, Match{
+						File: f, Line: st.Line, Col: st.Col, Rule: r.id, Fails: r.fails,
+						Msg: "imports " + strings.Join(bad, ", ") + ". " + r.message, Authored: r.message + "\x00" + strings.Join(bad, "\n"),
+						Note: meta.note, URL: meta.url,
+					})
+				}
+			}
+			if !judged {
+				continue
+			}
+			at := Position{File: f, Line: st.Line}
+			out.Judged = append(out.Judged, at)
+			if len(targets) == 0 {
+				if dirs := resolver.Elsewhere(st); len(dirs) > 0 {
+					out.Missed = append(out.Missed, Missed{Position: at, Dirs: dirs})
+				}
+			}
+		}
+	}
+	if len(out.Judged) > 0 {
+		out.EmptyRoots = resolver.EmptyRoots()
+	}
+	sort.SliceStable(out.Matches, func(a, b int) bool {
+		x, y := out.Matches[a], out.Matches[b]
+		switch {
+		case x.File != y.File:
+			return x.File < y.File
+		case x.Line != y.Line:
+			return x.Line < y.Line
+		case x.Col != y.Col:
+			return x.Col < y.Col
+		}
+		return x.Rule < y.Rule
+	})
+	return out, nil
+}
+
+// The extraction rules ast-grep runs once over the files. The first two find the statements. $MOD keeps the dots of a relative
+// import, and $$$NAMES holds the imported names with the commas, parentheses and comments of the statement, which
+// importNames drops. The others mark the statements that are not plain module-level imports, joined to them by position.
+const (
+	extractFromID   = "from"
+	extractPlainID  = "plain"
+	extractTypingID = "typing"
+	extractLocalID  = "local"
+	extractCondID   = "conditional"
+)
+
+var extractionRules = map[string]string{
+	extractFromID:  "rule:\n  pattern: from $MOD import $$$NAMES\n",
+	extractPlainID: "rule:\n  pattern: import $$$NAMES\n",
+	// The block that is the body of an if whose condition is TYPE_CHECKING. The else branch has another parent.
+	extractTypingID: "rule:\n  kind: block\n  inside:\n    kind: if_statement\n    has:\n      field: condition\n      regex: '^(typing\\.)?TYPE_CHECKING$'\n",
+	extractLocalID:  "rule:\n  any:\n    - kind: import_statement\n    - kind: import_from_statement\n  inside:\n    any:\n      - kind: function_definition\n      - kind: class_definition\n    stopBy: end\n",
+	extractCondID:   "rule:\n  any:\n    - kind: import_statement\n    - kind: import_from_statement\n  inside:\n    any:\n      - kind: try_statement\n      - kind: if_statement\n    stopBy: end\n",
+}
+
+// extract reads the import statements of files, which are relative to root and sit at+file under the repository root.
+// It returns them by file, each file's in source order. A file that cannot be read as text has none.
+func (rs *RuleSet) extract(ctx context.Context, root, at string, files []string) (map[string][]imports.Statement, error) {
+	scratch, err := scratchDir()
+	if err != nil {
+		return nil, errScanSetup
+	}
+	defer func() { _ = os.RemoveAll(scratch) }() // Best-effort scratch cleanup cannot change the extraction.
+	if err := writeConfig(scratch); err != nil {
+		return nil, errScanSetup
+	}
+	if err := writeFile(filepath.Join(scratch, treeDir, "sgconfig.yml"), []byte("ruleDirs: [../rules]\nutilDirs: [../utils]\n")); err != nil {
+		return nil, errScanSetup
+	}
+	for id, body := range extractionRules {
+		doc := "id: " + id + "\nlanguage: python\nseverity: hint\nmessage: import\n" + body
+		if err := os.WriteFile(filepath.Join(scratch, "rules", id+".yml"), []byte(doc), 0o644); err != nil {
+			return nil, errScanSetup
+		}
+	}
+	byStaged := map[string]int{}
+	staged := 0
+	for i, f := range files {
+		if !filepath.IsLocal(filepath.FromSlash(f)) {
+			return nil, errors.New("a Python file is not inside the scanned tree")
+		}
+		source, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
+		if err != nil {
+			return nil, &ReadError{File: f}
+		}
+		source, reason := toUTF8(source)
+		if reason != "" {
+			continue
+		}
+		name, err := stageSource(filepath.Join(scratch, treeDir), at+f, i, source)
+		if err != nil {
+			return nil, errScanSetup
+		}
+		byStaged[name] = i
+		staged++
+	}
+	out := map[string][]imports.Statement{}
+	if staged == 0 {
+		return out, nil
+	}
+	stdout, err := rs.run(ctx, scratch, treeDir, filepath.Join(scratch, treeDir, "sgconfig.yml"), "scan", "--json=stream", ".")
+	if err != nil {
+		return nil, err
+	}
+	type found struct {
+		imports.Statement
+		start, end int
+	}
+	type block struct{ start, end int }
+	statements := map[int][]found{}
+	typing := map[int][]block{}
+	marks := map[int]map[string]map[int]bool{} // file, rule, start offset
+	dec := json.NewDecoder(bytes.NewReader(stdout))
+	for {
+		var m struct {
+			File   string `json:"file"`
+			RuleID string `json:"ruleId"`
+			Range  struct {
+				ByteOffset struct{ Start, End int }
+				Start      struct{ Line, Column int }
+			} `json:"range"`
+			MetaVariables struct {
+				Single map[string]struct{ Text string }
+				Multi  map[string][]struct{ Text string }
+			} `json:"metaVariables"`
+		}
+		if err := dec.Decode(&m); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, errors.New("ast-grep scan returned unreadable output")
+		}
+		i, ok := byStaged[strings.TrimPrefix(filepath.ToSlash(m.File), "./")]
+		if !ok {
+			return nil, errors.New("ast-grep scan returned unreadable output")
+		}
+		start, end := m.Range.ByteOffset.Start, m.Range.ByteOffset.End
+		switch m.RuleID {
+		case extractFromID, extractPlainID:
+			st := imports.Statement{File: at + files[i], Line: m.Range.Start.Line + 1, Col: m.Range.Start.Column + 1, From: m.RuleID == extractFromID}
+			var texts []string
+			for _, n := range m.MetaVariables.Multi["NAMES"] {
+				texts = append(texts, n.Text)
+			}
+			st.Names = importNames(texts)
+			if st.From {
+				st.Module = strings.Join(strings.Fields(m.MetaVariables.Single["MOD"].Text), "")
+			}
+			statements[i] = append(statements[i], found{st, start, end})
+		case extractTypingID:
+			typing[i] = append(typing[i], block{start, end})
+		case extractLocalID, extractCondID:
+			if marks[i] == nil {
+				marks[i] = map[string]map[int]bool{}
+			}
+			if marks[i][m.RuleID] == nil {
+				marks[i][m.RuleID] = map[int]bool{}
+			}
+			marks[i][m.RuleID][start] = true
+		}
+	}
+	for i, list := range statements {
+		sort.Slice(list, func(a, b int) bool { return list[a].start < list[b].start })
+		for _, s := range list {
+			s.Local = marks[i][extractLocalID][s.start]
+			s.Conditional = marks[i][extractCondID][s.start]
+			s.TypeChecking = slices.ContainsFunc(typing[i], func(b block) bool { return b.start <= s.start && s.end <= b.end })
+			out[files[i]] = append(out[files[i]], s.Statement)
+		}
+	}
+	return out, nil
+}
+
+// importNames keeps the imported names of the pieces ast-grep captured: it drops the commas, parentheses, line
+// continuations and comments of the statement, and the "as" alias of a name.
+func importNames(texts []string) []string {
+	var names []string
+	for _, t := range texts {
+		fields := strings.Fields(t)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if name := fields[0]; name == "*" || isDotted(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// isDotted reports whether s is an identifier or several joined by dots.
+func isDotted(s string) bool {
+	for _, part := range strings.Split(s, ".") {
+		if part == "" {
+			return false
+		}
+		for _, r := range part {
+			if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// readImportsExamples reads the sidecar of an imports rule, whose examples are virtual repositories.
+func readImportsExamples(at Place, id string, raw []byte, ix *importsEntry) *Fault {
+	fault := func(cause, fix string) *Fault { return &Fault{At: &at, Rule: id, Cause: cause, Fix: fix} }
+	var doc struct {
+		ID      string    `yaml:"id"`
+		Valid   yaml.Node `yaml:"valid"`
+		Invalid yaml.Node `yaml:"invalid"`
+	}
+	if err := decodeDocument(raw, &doc); err != nil {
+		return fault("the examples must be one valid YAML document whose valid and invalid entries are lists of files maps", "write each example as a files map from path to source, such as - files: {app/orders/service.py: \"from .routes import router\"}")
+	}
+	if doc.ID != id {
+		return fault("the examples id does not match the rule id", "set the examples id to "+id)
+	}
+	for _, list := range []struct {
+		name string
+		node yaml.Node
+		dst  *[]importsExample
+	}{{"valid", doc.Valid, &ix.examples.Valid}, {"invalid", doc.Invalid, &ix.examples.Invalid}} {
+		if list.node.Kind != yaml.SequenceNode {
+			continue
+		}
+		for i, n := range list.node.Content {
+			ex, bad := readImportsExample(id, list.name, i+1, n)
+			if bad != nil {
+				return fault(bad.Cause, bad.Fix)
+			}
+			*list.dst = append(*list.dst, ex)
+		}
+	}
+	if len(ix.examples.Valid) == 0 || len(ix.examples.Invalid) == 0 {
+		return fault(fmt.Sprintf("rule %s needs both valid and invalid examples", id), "add at least one of each")
+	}
+	return nil
+}
+
+var reportRe = regexp.MustCompile(`^(.+):([1-9][0-9]*)$`)
+
+func readImportsExample(id, list string, n int, node *yaml.Node) (importsExample, *imports.Error) {
+	where := fmt.Sprintf("rule %s %s example #%d", id, list, n)
+	noFiles := &imports.Error{Cause: where + " has no files map", Fix: "write each example as a files map from path to source, such as - files: {app/orders/service.py: \"from .routes import router\"}"}
+	ex := importsExample{files: map[string]string{}}
+	if node.Kind != yaml.MappingNode {
+		return ex, noFiles
+	}
+	var filesNode *yaml.Node
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i].Value, node.Content[i+1]
+		switch {
+		case key == "files":
+			filesNode = value
+		case key == "reports" && list == "invalid":
+			if value.Kind != yaml.SequenceNode {
+				return ex, &imports.Error{Cause: where + " has a reports that is not a list of path:line", Fix: "write reports as a list such as [app/orders/service.py:1]"}
+			}
+			for _, r := range value.Content {
+				if m := reportRe.FindStringSubmatch(r.Value); r.Kind != yaml.ScalarNode || m == nil {
+					return ex, &imports.Error{Cause: fmt.Sprintf("%s has a reports entry %q that is not path:line", where, r.Value), Fix: "write each reports entry as a file path and a line number from 1, such as app/orders/service.py:1"}
+				}
+				ex.reports = append(ex.reports, r.Value)
+			}
+		case key == "reports":
+			return ex, &imports.Error{Cause: fmt.Sprintf("%s has the key %q, which only an invalid example reads", where, key), Fix: "remove it, or move the example to invalid"}
+		default:
+			return ex, &imports.Error{Cause: fmt.Sprintf("%s has the key %q, which june does not read", where, key), Fix: "an example has a files map" + map[bool]string{true: " and an optional reports list", false: ""}[list == "invalid"]}
+		}
+	}
+	if filesNode == nil || filesNode.Kind != yaml.MappingNode || len(filesNode.Content) == 0 {
+		return ex, noFiles
+	}
+	for i := 0; i+1 < len(filesNode.Content); i += 2 {
+		name, value := filesNode.Content[i], filesNode.Content[i+1]
+		if name.Kind != yaml.ScalarNode || name.Value == "" || name.Value != pathpkg.Clean(name.Value) || !filepath.IsLocal(filepath.FromSlash(name.Value)) || !strings.HasSuffix(name.Value, pythonExtension) {
+			return ex, &imports.Error{Cause: fmt.Sprintf("%s has the path %q, which is not a clean .py path relative to the repository root", where, name.Value), Fix: "write file paths such as app/orders/service.py, without a leading or trailing / and without . or .. segments"}
+		}
+		if _, dup := ex.files[name.Value]; dup {
+			return ex, &imports.Error{Cause: fmt.Sprintf("%s lists the path %q twice", where, name.Value), Fix: "list each file once"}
+		}
+		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
+			return ex, &imports.Error{Cause: fmt.Sprintf("%s has a source for %q that is not a string", where, name.Value), Fix: "write the source as a YAML string, such as \"from .routes import router\", or \"\" for an empty file"}
+		}
+		ex.files[name.Value] = value.Value
+	}
+	return ex, nil
+}
+
+// verifyImports checks the examples of an imports rule, one fault per misbehaving example. Each example is staged in a
+// directory of its own and read by the extraction and the resolution a check uses, with the repository root as the only root.
+func (rs *RuleSet) verifyImports(ctx context.Context, e entry) []Fault {
+	path := filepath.Join(testsDir, e.id+"-test.yml")
+	var faults []Fault
+	fail := func(list string, index int, ex importsExample, problem string) {
+		faults = append(faults, Fault{
+			At: &Place{Dir: e.place.Dir, Path: path}, Rule: e.id,
+			Cause:        fmt.Sprintf("rule %s %s example #%d (%s) %s", e.id, list, index, strings.Join(ex.names(), ", "), problem),
+			Fix:          fmt.Sprintf(exampleFixHint, path),
+			ExampleList:  list,
+			ExampleIndex: index,
+		})
+	}
+	for _, list := range []struct {
+		name     string
+		examples []importsExample
+	}{{"valid", e.ix.examples.Valid}, {"invalid", e.ix.examples.Invalid}} {
+		for i, ex := range list.examples {
+			found, err := rs.runExample(ctx, e.ix.rule, ex)
+			if err != nil {
+				if ctx.Err() != nil {
+					return []Fault{{Cause: "the examples were cancelled", Fix: "run june again"}}
+				}
+				fail(list.name, i+1, ex, "cannot be run ("+oneLine(err.Error())+")")
+				continue
+			}
+			switch {
+			case list.name == "valid" && len(found) > 0:
+				fail("valid", i+1, ex, "is reported by the rule ("+found[0].detail()+")")
+			case list.name == "invalid" && len(found) == 0:
+				fail("invalid", i+1, ex, "is not reported by the rule")
+			case list.name == "invalid" && len(ex.reports) > 0:
+				got := make([]string, 0, len(found))
+				for _, f := range found {
+					got = append(got, f.at())
+				}
+				got = slices.Compact(got)
+				want := slices.Clone(ex.reports)
+				sort.Strings(want)
+				want = slices.Compact(want)
+				if !slices.Equal(got, want) {
+					fail("invalid", i+1, ex, fmt.Sprintf("is reported at %s, but its reports names %s", strings.Join(got, ", "), strings.Join(want, ", ")))
+				}
+			}
+		}
+	}
+	return faults
+}
+
+// exampleFinding is a statement of an example that the rule reports.
+type exampleFinding struct {
+	file    string
+	line    int
+	targets []string
+}
+
+func (f exampleFinding) at() string     { return f.file + ":" + strconv.Itoa(f.line) }
+func (f exampleFinding) detail() string { return f.at() + " imports " + strings.Join(f.targets, ", ") }
+
+// runExample stages the example, extracts its statements and judges them with the rule alone, in source order by file.
+func (rs *RuleSet) runExample(ctx context.Context, rule *imports.Rule, ex importsExample) ([]exampleFinding, error) {
+	root, err := os.MkdirTemp("", "june-example-")
+	if err != nil {
+		return nil, errors.New("the temporary directory cannot be written")
+	}
+	defer func() { _ = os.RemoveAll(root) }() // Best-effort scratch cleanup cannot change verification.
+	names := ex.names()
+	for _, name := range names {
+		if err := writeFile(filepath.Join(root, filepath.FromSlash(name)), []byte(ex.files[name])); err != nil {
+			return nil, errors.New("the temporary directory cannot be written")
+		}
+	}
+	statements, err := rs.extract(ctx, root, "", names)
+	if err != nil {
+		return nil, err
+	}
+	resolver := imports.NewResolver(names, nil)
+	var out []exampleFinding
+	for _, name := range names {
+		for _, st := range statements[name] {
+			if bad := rule.Violations(st, resolver.Resolve(st)); len(bad) > 0 {
+				out = append(out, exampleFinding{file: name, line: st.Line, targets: bad})
+			}
+		}
+	}
+	return out, nil
+}

@@ -68,7 +68,7 @@ func TestOldForbiddenFileNeverFailsAndIsLegacyInformation(t *testing.T) {
 	commit(t, env)
 	res := against(t, env, "main")
 	expect(t, res, 0, "")
-	res, err := check.Change(context.Background(), env, legacyRequest("main"))
+	res, err := check.Change(context.Background(), env, legacyRequest())
 	if err != nil {
 		t.Fatal(err)
 	}

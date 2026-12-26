@@ -244,7 +244,7 @@ func TestConfigExcludesAreRelativeToTheConfigDirectory(t *testing.T) {
 func TestUnknownConfigKeyIsRefused(t *testing.T) {
 	env := twoPackages(t, "severity: error\n")
 	res := runJune(t, env, check.Request{Base: "main"})
-	if res.Exit != 2 || !strings.Contains(string(res.Out), "keys are rules (a list of directories), base (a git ref) and exclude (a list of globs)") {
+	if res.Exit != 2 || !strings.Contains(string(res.Out), "keys are rules (a list of directories), base (a git ref), exclude (a list of globs) and roots (a list of directories)") {
 		t.Errorf("Exit = %d, Out = %q", res.Exit, res.Out)
 	}
 }

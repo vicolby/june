@@ -42,6 +42,9 @@ jobs:
       # Structure rules on a fastapi-style repository: the binary, real git, and the supplied-list path.
       - name: Structure rules on a fixture repository
         run: JUNE="$RUNNER_TEMP/june" sh testdata/e2e/structure.sh
+      # Import rules on the same layout: the binary, real git, resolution of every spelling, roots and notices.
+      - name: Import rules on a fixture repository
+        run: JUNE="$RUNNER_TEMP/june" sh testdata/e2e/imports.sh
 
   # The one check context named "test" that branch protection requires, whatever the matrix is.
   test:

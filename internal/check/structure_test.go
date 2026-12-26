@@ -74,7 +74,8 @@ func remove(t *testing.T, env check.Env, name string) {
 	}
 }
 
-func legacyRequest(base string) check.Request { return check.Request{Base: base, Legacy: true} }
+// legacyRequest judges against main and also lists the legacy violations.
+func legacyRequest() check.Request { return check.Request{Base: "main", Legacy: true} }
 
 func TestNewModuleMissingAFileFails(t *testing.T) {
 	t.Parallel()
@@ -108,7 +109,7 @@ func TestLegacyListsUntouchedDirectoriesAsInformation(t *testing.T) {
 	env := layout(t, map[string]string{"app/old/routes.py": "x = 1\n"})
 	write(t, filepath.Join(env.Dir, "app/orders/models.py"), "x = 1\n")
 	commit(t, env)
-	res, err := check.Change(context.Background(), env, legacyRequest("main"))
+	res, err := check.Change(context.Background(), env, legacyRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +529,7 @@ func TestExistingExtraDirectoryRemainsLegacyAfterDescendantChanges(t *testing.T)
 			}
 			commit(t, env)
 			expect(t, against(t, env, "main"), 0, "")
-			res, err := check.Change(context.Background(), env, legacyRequest("main"))
+			res, err := check.Change(context.Background(), env, legacyRequest())
 			if err != nil || res.Exit != 0 || !strings.Contains(string(res.Out), "legacy: app/helpers:1:1: LAYOUT02 unexpected app/helpers/.") {
 				t.Errorf("legacy = %d, %s, %v, want the old directory listed as information", res.Exit, res.Out, err)
 			}

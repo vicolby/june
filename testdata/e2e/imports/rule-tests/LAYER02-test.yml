@@ -1,0 +1,12 @@
+id: LAYER02
+valid:
+  - files:
+      app/core/db.py: "from .config import settings"
+      app/core/config.py: ""
+invalid:
+  - files:
+      app/core/db.py: |
+        import os
+        from app.orders.models import Order
+      app/orders/models.py: ""
+    reports: [app/core/db.py:2]

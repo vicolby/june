@@ -2,7 +2,7 @@
 
 The full contract: commands and flags, configuration, rules layout, severity and opt-outs, output, exit codes, promises, comparison, release verification and CI setup. The short intro is in the [README](../README.md).
 
-Version 1 checks Python only: files ending in `.py`. `.pyi` stubs and scripts with no extension (even with a Python shebang) are not read. [Structure rules](#structure-rules) judge which files and folders exist, whatever the files are.
+Version 1 checks Python only: files ending in `.py`. `.pyi` stubs and scripts with no extension (even with a Python shebang) are not read. [Structure rules](#structure-rules) judge which files and folders exist, whatever the files are, and [import rules](#import-rules) judge which files a Python file may import.
 
 ## Promises
 
@@ -130,11 +130,12 @@ Notes and warnings never change the exit code. Coverage notes appear in the summ
 
 - **Nothing checked.** When no changed `.py` file remains in scope, the summary includes `note: no changed Python files found`. If you expected some, check `--base` and the checkout (a `pull_request_target` checkout, say, has no diff). When any changed `.py` file was excluded, the summary carries no such note and its `N files excluded` count says what was left out; check the [exclude paths](#excluding-paths).
 - **Paths left out.** In git-derived scope, changed `.py` paths that are symlinks or submodules are not read; the summary counts them as `N changed .py paths skipped, not regular files (symlink or submodule)`. A local run also counts changed paths absent from a sparse checkout as `N changed .py paths skipped, absent from sparse checkout`. Counts use `path` for a single skip. For unreadable text, see [Source encoding](#source-encoding).
+- **Import roots.** An [import rule](#import-rules) follows only imports that resolve to a `.py` file under `roots`. When a touched statement that a rule judges resolves to nothing, but the file it names exists under a directory above the importing file that is not a root, june prints `file:line:col: june/imports N imports resolve to nothing, but would under DIR, which is not in roots`, once, on the first such statement. When a configured root holds no file at all, it prints `june/imports roots names DIR, which holds no file in the repository`, once, on the first judged touched statement. Both are warnings: they count in the summary and never change the exit code, because an edge june cannot see only costs a finding. Fix them by setting `roots` in the [config file](#config-file). An import of the standard library or of a third-party package resolves to nothing and says nothing.
 - **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: june/parse ...` as a warning, at most once per file, because rules matched only what the parser recovered there. Fix the syntax error. A syntax error the parser recovers by inserting a missing token (for example `def f(:` followed by an indented line) gets no `june/parse` warning.
 
 ## Rules
 
-june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules (and [structure rules](#structure-rules) for layout) and select their directories through [`--rules` or repository defaults](#usage). A run with no rules stops with an error that says to supply rules. Only an error fails the check. Set each rule's severity explicitly, following the [severity contract](../COMPATIBILITY.md#rules-layout-stable).
+june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules (and [structure rules](#structure-rules) for layout and [import rules](#import-rules) for layers) and select their directories through [`--rules` or repository defaults](#usage). A run with no rules stops with an error that says to supply rules. Only an error fails the check. Set each rule's severity explicitly, following the [severity contract](../COMPATIBILITY.md#rules-layout-stable).
 
 Every rule has `valid` and `invalid` examples in `rule-tests/`. A normal run verifies the rules it loads first; run `june verify --rules DIR` in the CI of a repo that keeps its own rules. To write one, start from `june new RULE` and see [Writing rules](writing-rules.md).
 
@@ -224,6 +225,80 @@ A structure finding has no line, so it has no [opt-out](#opt-outs) comment: exem
 
 **Supplying the change.** With `--base`, git tells june which paths were added and deleted, with the worktree, staged and pre-commit scopes as for any rule. `--changed-lines` cannot say that a path went away, so besides `path:7` it accepts `path:added` and `path:deleted` lines, one per path, for structure rules. A list without them judges no structure. The files that exist are read from the working tree, so run june on the tree the list describes.
 
+### Import rules
+
+ast-grep reads one file at a time, so it cannot say where an import points: it does not know which package a relative import climbs to, which directory `from app.orders import routes` names, or whether `routes` is a module or an attribute. A rule file with `kind: imports` is judged by june itself, beside the ast-grep rules in the same rules directory: june extracts the import statements of the changed files with ast-grep, resolves each against the files of the repository, and judges the resulting edges. This is for layers: a service must not import its routes, the shared base must not import a module, domain must not import infra. Targets are repository paths, written as in [structure rules](#structure-rules), not dotted names.
+
+```yaml
+# .june/rules/LAYER01.yml - a service must not import its routes
+id: LAYER01
+kind: imports
+severity: error
+message: "A service must not import its routes. Fix: move what both need into models.py or schemas.py."
+note: Optional text printed under each finding.
+from: app/{module}/service.py
+forbid: ["app/{module}/routes.py"]
+```
+
+```yaml
+# .june/rules/LAYER02.yml - the shared base imports nothing above it
+id: LAYER02
+kind: imports
+severity: error
+message: "app/core must not depend on a module. Fix: pass the value in as an argument, or move the code out of core."
+from: app/core/**
+allow: [app/core/**]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `id`, `severity`, `message`, `note`, `url` | As for ast-grep rules: `severity` is `error` or `warning`, `message` is the corrective instruction. |
+| `from` | The importing files: one path glob relative to the repository root, with `*` within a segment and `**` across segments. A whole segment may be `{name}`, which captures one directory or file name. A trailing `/` means the directory and everything below. Required. |
+| `forbid` | Targets the importer must not import: path globs with the same syntax. A `{name}` must be captured by `from` and then means the same name, so `app/{module}/service.py` forbidding `app/{module}/routes.py` is about the same module. A trailing `/` means the directory and everything below. |
+| `allow` | The only targets the importer may import: an edge to any other file of the repository is a violation. Same syntax as `forbid`. |
+| `ignores` | Path globs, relative to the repository root. An edge is not judged when its importer or its target matches; a glob that matches a directory also ignores everything below it. No captures. |
+| `skip` | Import statements that are not edges, any of `type_checking` (inside the body of `if TYPE_CHECKING:` or `if typing.TYPE_CHECKING:`), `function_local` (inside a `def` or a `class`) and `conditional` (inside a `try` or an `if`). Default none: every import statement is an edge. Detection is by syntax: `if t.TYPE_CHECKING:` through an alias is not recognised, and `else:` of a `TYPE_CHECKING` test is not type-only. |
+
+A rule needs `from` and at least one of `forbid` and `allow`; with both, an edge is a violation when it matches `forbid` or does not match `allow`. In a YAML flow list, quote an entry that holds a `{name}`: `forbid: ["app/{module}/routes.py"]`, because `{` starts a mapping there. Empty lists, a capture that `from` does not bind, a capture that is not a whole segment, a glob that is not valid, an unknown `skip` value and keys june does not use are refused by name, whole run, as for any rule. The keys `match`, `public` and `among` are refused as not read in this release.
+
+**What an edge is.** Only imports that resolve to a `.py` file of the repository are edges: the standard library, third-party packages and names that resolve to nothing are never judged. An import of a file by itself is no edge. The resolution is a function of the files that exist after the change:
+
+1. A dotted name `a.b.c` maps to `a/b/c/__init__.py` or `a/b/c.py` under a root, the package first as Python does; the first root with a hit wins, and a name that no root holds is external. Roots are the `roots` of the [config file](#config-file), default the repository root, and are never guessed from the layout, so a project with a `src/` directory sets `roots: [src]`.
+2. A relative import in a file starts at the directory of that file (the package of both `x.py` and `__init__.py`), goes up one directory per dot beyond the first, and resolves to nothing above the root that holds the file.
+3. `import a.b.c [as d]` is an edge to the file of `a.b.c` only. The parent packages run at import time but are not edges: counting them would put every package in a cycle with its own `__init__.py`.
+4. `from M import n` is an edge to the file of `M.n` when it is a module or package, otherwise to the file of `M`, where `n` is defined. A submodule wins over a same-named attribute. `from M import *` is an edge to the file of `M`.
+5. A statement can yield several edges. A rule judges all of them and still reports one finding for the statement, listing the offending targets.
+6. A directory without `__init__.py` is a namespace package: `import ns.sub` and `from ns import sub` resolve to `ns/sub.py`, `from ns import x` has no edge, and the directory is never a target.
+
+Re-exports are not followed: `from app.orders import create_order` is an edge to `app/orders/__init__.py`, not to the file that defines `create_order`.
+
+**What a change judges.** An edge is the change's when its statement's first line is touched, with the same rules as for any code rule (including `--ignore-whitespace`), and only then does it fail. An edge on an untouched line is legacy: it never fails and is listed only with [`--legacy`](#usage). A multi-line statement is judged on its first line. A rename or move touches no line, so the imports of a moved file are not judged in this release, even when they are forbidden where the file now lives. june reads only the changed files that a rule's `from` matches, and resolves against the whole repository: the files of the tree after the change (the index for a staged run, the to-ref for a ref run, the worktree otherwise). A run from a subdirectory judges only importers below it. A file that cannot be read as text is left out here and reported as [`june/encoding`](#source-encoding).
+
+A finding is one per statement and rule, on the statement's first line: `app/orders/service.py:3:1: LAYER01 imports app/orders/routes.py. <message>`. It flows through every `--format`, with a stable [fingerprint](../COMPATIBILITY.md#output-formats) over the path, the rule id, the message and the targets, never the line, so moving the statement or respelling the same edge keeps it. It has an [opt-out](#opt-outs) comment on the statement's first line, `# june: ignore[LAYER01] reason`, and one comment covers one finding. The summary says `imports: N statements checked`: the statements on touched lines that at least one rule judged.
+
+**Examples are virtual repositories.** The sidecar `rule-tests/LAYER01-test.yml` has the same `id`, `valid` and `invalid` as for any rule, and both lists are required. Each example is a `files` map from path to source, in which every file is new and every line is touched. An invalid example may add `reports`, the exact `path:line` set it must produce; without it any finding is enough.
+
+```yaml
+id: LAYER01
+valid:
+  - files:
+      app/orders/routes.py: "from . import service"
+      app/orders/service.py: "from .models import Order"
+      app/orders/models.py: ""
+invalid:
+  - files:
+      app/orders/routes.py: ""
+      app/orders/service.py: "from .routes import router"
+    reports: [app/orders/service.py:1]
+  - files: # the same rule, absolute spelling
+      app/orders/routes.py: ""
+      app/orders/service.py: "from app.orders import routes"
+```
+
+`june verify` stages each example in a directory of its own, runs the same extraction and resolution as a check (so it needs ast-grep) with the repository root as the only root, and refuses a rule whose examples misbehave, with the same diagnostics as for any rule (`example` list and index in JSON) and, when `reports` disagrees, the `path:line` the rule did report. A path that is not a clean `.py` path, a source that is not a string and a `reports` entry that is not `path:line` are refused by name. Because the root is the repository root, an example for a `src/` layout spells an absolute import with the directory, such as `from src.app.orders import routes`.
+
+**Supplying the change.** With `--changed-lines`, the touched lines come from the list and the files that exist are read from the working tree, so run june on the tree the list describes.
+
 ### Config file
 
 `.june/config.yml` holds a run's defaults (the spelling `config.yaml` is refused with a request to rename it). Every key is optional; unknown or repeated keys and extra YAML documents are errors:
@@ -234,9 +309,11 @@ rules:            # rules directories, default .june/rules; --rules replaces the
 base: origin/main # used when no --base, CI event, merge request or pre-commit scope names a base
 exclude:          # see below
   - vendor
+roots:            # directories that absolute imports resolve against, default the repository root
+  - src
 ```
 
-`rules` directories are relative to the directory that holds `.june`. An empty entry means `.june/rules`; directories that name the same location count once. `june new` requires one effective directory; with multiple configured directories, choose one with `--rules DIR`. A flag wins over the config: `--rules` replaces `rules`, `--base` replaces `base`, and `--changed-lines` makes `base` moot; `--exclude` adds to `exclude` (see [Excluding paths](#excluding-paths)).
+`rules` directories are relative to the directory that holds `.june`. An empty entry means `.june/rules`; directories that name the same location count once. `june new` requires one effective directory; with multiple configured directories, choose one with `--rules DIR`. `roots` are directories relative to the directory that holds `.june`, used by [import rules](#import-rules); an entry that is absolute, climbs out with `..` or is empty is refused, and a root that holds no file is a coverage note. A flag wins over the config: `--rules` replaces `rules`, `--base` replaces `base`, and `--changed-lines` makes `base` moot; `--exclude` adds to `exclude` (see [Excluding paths](#excluding-paths)).
 
 ### Excluding paths
 

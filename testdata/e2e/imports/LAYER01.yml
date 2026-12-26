@@ -1,0 +1,7 @@
+id: LAYER01
+kind: imports
+severity: error
+message: "A service must not import its routes. Fix: move what both need into models.py or schemas.py."
+note: Layers point one way - routes call services, never the other way round.
+from: app/{module}/service.py
+forbid: ["app/{module}/routes.py"]

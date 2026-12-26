@@ -22,6 +22,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/vicolby/june/internal/imports"
 	"github.com/vicolby/june/internal/structure"
 )
 
@@ -76,6 +77,8 @@ type entry struct {
 	meta  ruleMeta
 	// sx is set for a structure rule, whose examples are lists of paths and which ast-grep never sees.
 	sx *structureEntry
+	// ix is set for an imports rule, whose examples are virtual repositories and which june judges itself.
+	ix *importsEntry
 }
 
 // structureEntry is a structure rule and what a finding of it says.
@@ -93,6 +96,9 @@ type structureExamples struct {
 }
 
 func (e entry) exampleCount() int {
+	if e.ix != nil {
+		return len(e.ix.examples.Valid) + len(e.ix.examples.Invalid)
+	}
 	if e.sx != nil {
 		return len(e.sx.examples.Valid) + len(e.sx.examples.Invalid)
 	}
@@ -121,8 +127,10 @@ type RuleSet struct {
 	ids     map[string]bool
 	// structure holds the structure rules, which june evaluates itself over the file tree.
 	structure []structureRule
-	rules     int
-	examples  int
+	// imports holds the imports rules, which june evaluates itself over the import statements of the touched files.
+	imports  []importsRule
+	rules    int
+	examples int
 	// scoped is true when some rule carries files or ignores, which only hold for a file staged at its real path.
 	scoped bool
 }
@@ -204,6 +212,8 @@ type Match struct {
 	Msg   string
 	// Note and URL are the rule's note and url fields, empty when it has none.
 	Note, URL string
+	// Authored is the part of Msg that people wrote, which a fingerprint hashes. It is empty when that is all of Msg.
+	Authored string
 }
 
 // Scanned is what a scan of files found.
@@ -404,7 +414,7 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 	}
 	var ordinary []entry
 	for _, e := range all {
-		if e.sx == nil {
+		if e.sx == nil && e.ix == nil {
 			ordinary = append(ordinary, e)
 		}
 	}
@@ -415,9 +425,14 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 		}
 	}
 	var structural []structureRule
+	var importing []importsRule
+	checker := &RuleSet{bin: bin}
 	for _, e := range entries {
 		if e.sx != nil {
 			faults = append(faults, verifyStructure(e)...)
+		}
+		if e.ix != nil {
+			faults = append(faults, checker.verifyImports(ctx, e)...)
 		}
 	}
 	if len(faults) > 0 {
@@ -436,6 +451,10 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 			structural = append(structural, structureRule{id: e.id, fails: e.sx.fails, message: e.sx.message, meta: e.meta, rule: e.sx.rule})
 			continue
 		}
+		if e.ix != nil {
+			importing = append(importing, importsRule{id: e.id, fails: e.ix.fails, message: e.ix.message, meta: e.meta, rule: e.ix.rule})
+			continue
+		}
 		docs = append(docs, ruleSource{id: e.id, text: e.doc})
 		for _, k := range ruleKeys([]byte(e.doc)) {
 			scoped = scoped || k == "files" || k == "ignores"
@@ -445,7 +464,7 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 	for i, u := range utils {
 		us[i] = u.ruleSource
 	}
-	return &RuleSet{bin: bin, version: version, docs: docs, utils: us, meta: meta, ids: ids, structure: structural, rules: len(entries), examples: total, scoped: scoped}, nil
+	return &RuleSet{bin: bin, version: version, docs: docs, utils: us, meta: meta, ids: ids, structure: structural, imports: importing, rules: len(entries), examples: total, scoped: scoped}, nil
 }
 
 // knownID reports the file that already owns id. Comparison is case-insensitive because staging uses the id as a filename.
@@ -911,8 +930,10 @@ func readRule(dir string, at Place) (entry, *Fault) {
 	switch {
 	case doc.Kind == structure.Kind:
 		keys = structure.Keys
+	case doc.Kind == imports.Kind:
+		keys = imports.Keys
 	case doc.Kind != "":
-		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has kind %q, which june does not accept", doc.ID, doc.Kind), Fix: "remove kind for an ast-grep rule, or write kind: " + structure.Kind + " for a structure rule"}
+		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has kind %q, which june does not accept", doc.ID, doc.Kind), Fix: "remove kind for an ast-grep rule, or write kind: " + structure.Kind + " for a structure rule or kind: " + imports.Kind + " for an imports rule"}
 	case !strings.EqualFold(doc.Language, "python"):
 		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: "the rule language is not Python", Fix: "set language to python"}
 	}
@@ -920,6 +941,11 @@ func readRule(dir string, at Place) (entry, *Fault) {
 		return entry{}, fault
 	}
 	if unused := unusedKeys(raw, keys); len(unused) > 0 {
+		if doc.Kind == imports.Kind {
+			if later := laterKeys(unused); len(later) > 0 {
+				return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which an imports rule does not read in this release", doc.ID, quoteKeys(later)), Fix: "remove it; an imports rule reads only " + strings.Join(keys, ", ")}
+			}
+		}
 		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which june does not use", doc.ID, quoteKeys(unused)), Fix: "remove it; june reads only " + strings.Join(keys, ", ") + ", so put the correction in the message"}
 	}
 	if strings.TrimSpace(doc.Message) == "" {
@@ -956,10 +982,29 @@ func readRule(dir string, at Place) (entry, *Fault) {
 		sx = &structureEntry{rule: rule, fails: severity.Value == severityError, message: doc.Message}
 	}
 
+	var ix *importsEntry
+	if doc.Kind == imports.Kind {
+		rule, bad := imports.Parse(raw)
+		if bad != nil {
+			return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s %s", doc.ID, bad.Cause), Fix: bad.Fix}
+		}
+		severity := doc.Severity
+		for severity.Kind == yaml.AliasNode {
+			severity = *severity.Alias
+		}
+		ix = &importsEntry{rule: rule, fails: severity.Value == severityError, message: doc.Message}
+	}
+
 	sidecar := filepath.Join(testsDir, doc.ID+"-test.yml")
 	rawEx, err := os.ReadFile(filepath.Join(dir, sidecar))
 	if err != nil {
 		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has no examples", doc.ID), Fix: fmt.Sprintf("add %s with valid and invalid examples", sidecar)}
+	}
+	if ix != nil {
+		if fault := readImportsExamples(Place{Dir: at.Dir, Path: sidecar}, doc.ID, rawEx, ix); fault != nil {
+			return entry{}, fault
+		}
+		return entry{id: doc.ID, doc: strings.TrimRight(string(raw), "\n"), meta: meta, ix: ix}, nil
 	}
 	if sx != nil {
 		if fault := readStructureExamples(Place{Dir: at.Dir, Path: sidecar}, doc.ID, rawEx, sx); fault != nil {
@@ -1105,6 +1150,17 @@ func unusedKeys(raw []byte, used []string) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// laterKeys are the keys among keys that the design of imports rules reserves for later releases.
+func laterKeys(keys []string) []string {
+	var out []string
+	for _, k := range keys {
+		if slices.Contains(imports.Later, k) {
+			out = append(out, k)
+		}
+	}
 	return out
 }
 

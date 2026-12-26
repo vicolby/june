@@ -1,7 +1,11 @@
 package check
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
+	"sort"
+	"strings"
 
 	"github.com/vicolby/june/internal/diag"
 	"github.com/vicolby/june/internal/rules"
@@ -15,6 +19,8 @@ type judgment struct {
 	files []string
 	// structure is what the structure rules found; its diagnostics lead the report.
 	structure structureVerdict
+	// imports is what the imports rules found; its matches are already among scanned.Matches.
+	imports rules.ImportsScan
 	// scope is how the change was bounded, for the summary.
 	scope scope
 	// excluded counts the changed files the exclude list kept out.
@@ -49,6 +55,8 @@ type counts struct {
 	notRegular, notPresent int
 	// structureDirs counts the directories the structure rules checked.
 	structureDirs int
+	// importStatements counts the import statements on touched lines that the imports rules judged.
+	importStatements int
 	// excluded counts the files the exclude list kept out.
 	excluded int
 	// base and source name where the touched lines were measured from, "" and sourceNone for a supplied list.
@@ -82,6 +90,7 @@ func adjudicate(j judgment) verdict {
 	optedOut, legacyOptedOut := v.optOuts(j)
 	v.matches(j, optedOut, legacyOptedOut)
 	v.parseNotices(j)
+	v.importNotices(j)
 	v.coverage(j, unreadable)
 	if j.pullRequest && v.counts.lines == 0 {
 		v.emptyPullRequest = true
@@ -168,7 +177,7 @@ func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 		} else {
 			v.counts.warns++
 		}
-		v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: sev, Kind: diag.Finding, Msg: m.Msg, Authored: m.Msg, Note: m.Note, URL: m.URL})
+		v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: sev, Kind: diag.Finding, Msg: m.Msg, Authored: cmp.Or(m.Authored, m.Msg), Note: m.Note, URL: m.URL})
 	}
 }
 
@@ -185,6 +194,89 @@ func (v *verdict) parseNotices(j judgment) {
 		v.diags = append(v.diags, diag.Diagnostic{File: pe.File, Line: line, Col: 1, Code: codeParse, Sev: diag.Warning, Kind: diag.Notice,
 			Msg: "a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again"})
 	}
+}
+
+// importNotices counts the touched import statements the imports rules judged and says when a root probably hides edges:
+// a configured root that holds no file, and imports that would resolve under a directory that is not a root. They are warnings
+// and never change the exit, since an edge june cannot see only costs a finding. Each is placed on the first statement it concerns.
+func (v *verdict) importNotices(j judgment) {
+	var first *rules.Position
+	for _, p := range j.imports.Judged {
+		if j.touched.has(p.File, p.Line) {
+			v.counts.importStatements++
+			if first == nil {
+				first = &p
+			}
+		}
+	}
+	if first == nil {
+		return
+	}
+	notice := func(at rules.Position, msg string) {
+		v.counts.warns++
+		v.diags = append(v.diags, diag.Diagnostic{File: at.File, Line: at.Line, Col: 1, Code: codeImports, Sev: diag.Warning, Kind: diag.Notice, Msg: msg})
+	}
+	if roots := j.imports.EmptyRoots; len(roots) > 0 {
+		verb, pronoun := "holds", "it"
+		if len(roots) > 1 {
+			verb, pronoun = "hold", "them"
+		}
+		notice(*first, fmt.Sprintf("roots names %s, which %s no file in the repository, so imports resolve to nothing under %s. Fix: set roots in %s to the directories your packages live under, such as roots: [src]",
+			strings.Join(roots, ", "), verb, pronoun, defaultConfig))
+	}
+	var at *rules.Position
+	dirs := map[string]bool{}
+	n := 0
+	for _, m := range j.imports.Missed {
+		if !j.touched.has(m.File, m.Line) {
+			continue
+		}
+		n++
+		if at == nil {
+			at = &m.Position
+		}
+		for _, d := range m.Dirs {
+			dirs[d] = true
+		}
+	}
+	if n == 0 {
+		return
+	}
+	list := make([]string, 0, len(dirs))
+	for d := range dirs {
+		list = append(list, d)
+	}
+	sort.Strings(list)
+	subject, are := "1 import resolves", "is"
+	if n > 1 {
+		subject = fmt.Sprintf("%d imports resolve", n)
+	}
+	if len(list) > 1 {
+		are = "are"
+	}
+	notice(*at, fmt.Sprintf("%s to nothing, but would under %s, which %s not in roots. Fix: list %s under roots in %s, such as roots: [%s]",
+		subject, strings.Join(list, ", "), are, strings.Join(list, ", "), defaultConfig, strings.Join(list, ", ")))
+}
+
+// mergeMatches joins two lists of matches in the order Scan reports them: by file, line, column and rule.
+func mergeMatches(a, b []rules.Match) []rules.Match {
+	if len(b) == 0 {
+		return a
+	}
+	all := append(slices.Clone(a), b...)
+	sort.SliceStable(all, func(i, j int) bool {
+		x, y := all[i], all[j]
+		switch {
+		case x.File != y.File:
+			return x.File < y.File
+		case x.Line != y.Line:
+			return x.Line < y.Line
+		case x.Col != y.Col:
+			return x.Col < y.Col
+		}
+		return x.Rule < y.Rule
+	})
+	return all
 }
 
 // coverage counts the files that were read as text and the touched lines in them.
@@ -215,7 +307,11 @@ func summaryFor(c counts) string {
 	// left out (narrowing, the working directory, deletions, non-regular paths) is not complete enough to claim more.
 	if c.structureDirs > 0 {
 		sum += "; structure: " + plural(c.structureDirs, "directory", "directories") + " checked"
-	} else if c.scanned == 0 && c.excluded == 0 {
+	}
+	if c.importStatements > 0 {
+		sum += "; imports: " + count(c.importStatements, "statement") + " checked"
+	}
+	if c.structureDirs == 0 && c.scanned == 0 && c.excluded == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
 	}
 	if c.base != "" {

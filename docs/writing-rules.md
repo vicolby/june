@@ -108,6 +108,49 @@ invalid:
 
 `june verify --rule LAYOUT01 --format json` reports a misbehaving example the same way as for an ast-grep rule: the examples file, the rule and `example` with its `list` and `index`. A valid example that the rule reports names the first finding in its message, such as `is reported by the rule (missing app/orders/service.py)`.
 
+## Import rules
+
+A rule about which files a file may import cannot be an ast-grep rule once the import is relative or names a package: ast-grep does not know where `from ..infra import db` points, and cannot tell a submodule from a name in `from app.orders import routes`. It is a rule file with `kind: imports`, and june resolves each import statement against the files of the repository. The contract (resolution, what a change judges, notices, `roots`) is in the [reference](reference.md#import-rules); this is the authoring loop. A ban on a third-party name, such as `fastapi` inside `app/domain`, needs no resolution and stays an ordinary ast-grep rule.
+
+```yaml
+# .june/rules/LAYER01.yml
+id: LAYER01
+kind: imports
+severity: error
+message: "A service must not import its routes. Fix: move what both need into models.py or schemas.py."
+from: app/{module}/service.py
+forbid: ["app/{module}/routes.py"]
+```
+
+```yaml
+# .june/rules/rule-tests/LAYER01-test.yml
+id: LAYER01
+valid:
+  - files:
+      app/orders/routes.py: "from . import service"
+      app/orders/service.py: "from .models import Order"
+      app/orders/models.py: ""
+invalid:
+  - files:
+      app/orders/routes.py: ""
+      app/orders/service.py: "from .routes import router"
+    reports: [app/orders/service.py:1]
+  - files:
+      app/orders/routes.py: ""
+      app/orders/service.py: "from app.orders import routes"
+```
+
+- Each example is a virtual repository: a `files` map from a clean `.py` path to its source, in which every file is new and every line touched. A `valid` example must have no finding and an `invalid` one at least one. Add `reports: [path:line]` to an invalid example to pin the exact statements it must flag. `june new` does not write imports rules; copy this pair.
+- Write the targets as repository paths, not dotted names: `app/infra/` is the directory and everything below, and `app/{module}/routes.py` uses the `{module}` that `from` captured. Quote an entry with a `{name}` inside a flow list, as above.
+- Give every invalid example one spelling of the same edge: the relative import, the absolute one, `from pkg import module` and `import pkg.module`. They resolve to the same file, which is the point of the rule.
+- Say what to do in `message`: the finding already names the files (`imports app/orders/routes.py.`) before it.
+- `allow` is the opposite list: `from: app/core/**` with `allow: [app/core/**]` makes any edge from core to another file of the repository a violation. Standard library and third-party imports are never edges, so they need no entry.
+- `ignores` spares an importer or a target (`ignores: [tests/**, app/main.py]`), and `skip: [type_checking, function_local, conditional]` leaves out the imports that do not run when the module is imported.
+- The examples resolve with the repository root as the only root. For a project whose packages live under `src/`, the example paths start with `src/` and an absolute import spells it too (`from src.app.orders import routes`); the real check uses `roots: [src]` from `.june/config.yml`.
+- A finding is one per statement, on its first line, so `# june: ignore[LAYER01] reason` goes on that line. A rule is never applied to an untouched line: an old violation needs no cleanup.
+
+`june verify --rule LAYER01 --format json` reports a misbehaving example like any other: the examples file, the rule and `example` with its `list` and `index`. A valid example the rule reports names the first finding, such as `is reported by the rule (app/orders/service.py:1 imports app/orders/routes.py)`, and an invalid one whose `reports` disagrees names the `path:line` the rule did report.
+
 ## Worked example: a model drafts a rule
 
 A model is asked for a rule from this guideline: "library code must not call print". It drafts the rule and examples, then loops on `june verify --rule NOPRINT --format json` until it exits 0.
@@ -151,7 +194,11 @@ Exit 0. Then it runs `june verify` for all rules, and `june --base main` to see 
 | `ast-grep was not found` | Install ast-grep and put it on `PATH`. Not about any rules directory. |
 | `rule X has the key "fix", which june does not use` | Remove the key; put the correction in `message`. |
 | `rule X has a match "..." that ...` | A structure rule's `match` is a repository-root directory path of literal names and whole-segment `{name}` captures. |
-| `rule X has kind "...", which june does not accept` | `kind: structure` is the only `kind` june reads; remove it for an ast-grep rule. |
+| `rule X has kind "...", which june does not accept` | `kind: structure` and `kind: imports` are the only `kind` values june reads; remove it for an ast-grep rule. |
+| `rule X has the key "match", which an imports rule does not read in this release` | An imports rule reads `from`, `forbid`, `allow`, `ignores` and `skip`; `match`, `public` and `among` are not read yet. |
+| `rule X has no from, so it names no importing files` or `has neither forbid nor allow, so it judges nothing` | An imports rule names the importing files in `from` and what they must not, or may only, import in `forbid` or `allow`. |
+| `rule X has a forbid entry "..." that uses the capture {name}, which from does not capture` | A `{name}` in `forbid` or `allow` must be a whole-segment capture in `from`. |
+| `rule X invalid example #N (...) is not reported by the rule` | The files of an imports example do not produce a finding: check that the importer matches `from`, that the target file is in `files`, and that the import is spelled so it resolves. |
 | `rule X has a forbid entry "..." that is not one file name` | A `forbid` entry is the exact name of a file, such as `utils.py`: not a path (`"a/b.py"`), not a directory (`"legacy/"`), and without wildcards (`*`, `?`, `[`, `]`, `\`). An empty `forbid` list is refused too. |
 | `rule X has require, allow or extra but no match` | Only a rule with just `forbid` may omit `match`; set `match` for `require`, `allow` and `extra`. |
 
