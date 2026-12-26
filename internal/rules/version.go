@@ -79,10 +79,12 @@ func core(v string) ([3]int, bool) {
 func versionFault(ctx context.Context, bin string) (string, *Fault) {
 	v, err := Version(ctx, bin)
 	if err != nil {
-		return "", &Fault{Cause: "the ast-grep version cannot be read (" + err.Error() + ")", Fix: astGrepFixVersion}
+		f := general("the ast-grep version cannot be read ("+err.Error()+")", astGrepFixVersion)
+		return "", &f
 	}
 	if !Supported(v) {
-		return v, &Fault{Cause: fmt.Sprintf("ast-grep %s is older than the oldest supported version %s", v, MinVersion), Fix: astGrepFixVersion}
+		f := general(fmt.Sprintf("ast-grep %s is older than the oldest supported version %s", v, MinVersion), astGrepFixVersion)
+		return v, &f
 	}
 	return v, nil
 }

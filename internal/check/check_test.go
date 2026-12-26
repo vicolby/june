@@ -1104,7 +1104,7 @@ func TestOldASTGrepIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	want := "june: error: .june/rules: ast-grep 0.40.0 is older than the oldest supported version " + rules.MinVersion +
+	want := "june: error: ast-grep 0.40.0 is older than the oldest supported version " + rules.MinVersion +
 		". Fix: install ast-grep " + rules.PinnedVersion + " or newer, for example npm install --global @ast-grep/cli@" + rules.PinnedVersion + "\n"
 	verified, err := check.Rules(context.Background(), env, nil)
 	if err != nil {
@@ -1117,6 +1117,29 @@ func TestOldASTGrepIsRefused(t *testing.T) {
 	for name, res := range map[string]check.Result{"verify": verified, "run": run} {
 		if res.Exit != 2 || string(res.Out) != want {
 			t.Errorf("%s: Exit = %d, Out = %q, want 2 and %q", name, res.Exit, res.Out, want)
+		}
+	}
+}
+
+func TestOldASTGrepNamesNoRulesDirectory(t *testing.T) {
+	env := tree(t, map[string]string{"app.py": "x = 1\n"})
+	lst01(t, filepath.Join(env.Dir, "a"), "LST01.yml", "LST01", "No lists.")
+	lst01(t, filepath.Join(env.Dir, "b"), "LST02.yml", "LST02", "No lists.")
+	bin := gitOnlyPath(t)
+	if err := os.WriteFile(filepath.Join(bin, "ast-grep"), []byte("#!/bin/sh\necho 'ast-grep 0.40.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	msg := "ast-grep 0.40.0 is older than the oldest supported version " + rules.MinVersion +
+		". Fix: install ast-grep " + rules.PinnedVersion + " or newer, for example npm install --global @ast-grep/cli@" + rules.PinnedVersion
+	for _, format := range []diag.Format{diag.Text, diag.JSON} {
+		res, err := check.Change(context.Background(), env, check.Request{Rules: []string{"a", "b"}, Format: format, Changed: strings.NewReader("app.py:1\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := string(res.Out)
+		if res.Exit != 2 || !strings.Contains(out, msg) || strings.Contains(out, "a: ast-grep") || strings.Contains(out, `"file"`) {
+			t.Errorf("%v: Exit = %d, Out = %q, want 2 and an unlabelled %q", format, res.Exit, out, msg)
 		}
 	}
 }
