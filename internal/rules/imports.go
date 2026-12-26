@@ -120,12 +120,14 @@ type PathChange struct {
 	Before []string
 	// Others are files, relative to Root like Files, whose lines the change did not touch. Their statements are read
 	// to find created edges; only those edges and coverage notices are reported, never legacy findings.
-	Others []string
+	Others  []string
+	Skipped []Skipped
 }
 
 // ImportsScan is what the imports rules found in the files of a request.
 type ImportsScan struct {
 	Expanded []string
+	Skipped  []Skipped
 	// Matches are the findings, one per statement and rule, in the order Scan reports matches. File is relative to Root.
 	Matches []Match
 	// Judged lists the first line of every import statement of the files that at least one rule judged.
@@ -142,7 +144,7 @@ type ImportsScan struct {
 
 // Imports judges the import statements of the files with every imports rule. It reads only the files a rule judges and
 // every statement of them, so the caller can tell the lines a change touched from the lines it did not. A file that cannot
-// be read as text is left out here, as Scan reports it. A file that cannot be read at all is a ReadError.
+// be read as text is left out here, as Scan reports it. A changed file that cannot be read at all is a ReadError.
 //
 // With req.Paths it also reads the files of Others and resolves every statement against the tree before the change. An
 // edge is (importer path, statement, target): one that the tree before did not have, because its importer is a new path
@@ -158,24 +160,34 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 			files = append(files, f)
 		}
 	}
+	var out ImportsScan
 	if req.Paths != nil {
 		for _, f := range req.Paths.Others {
 			if judgedFile(f) {
 				others = append(others, f)
 			}
 		}
+		for _, s := range req.Paths.Skipped {
+			if judgedFile(s.File) {
+				out.Skipped = append(out.Skipped, s)
+			}
+		}
 	}
-	var out ImportsScan
 	if len(files)+len(others) == 0 {
 		return out, nil
 	}
 	all := slices.Concat(files, others)
-	if req.Paths != nil {
-		out.Expanded = all
-	}
-	statements, err := rs.extract(ctx, req.Root, req.At, all)
+	statements, skipped, err := rs.extract(ctx, req.Root, req.At, all, others)
 	if err != nil {
 		return ImportsScan{}, err
+	}
+	out.Skipped = append(out.Skipped, skipped...)
+	if req.Paths != nil {
+		leftOut := map[string]bool{}
+		for _, s := range out.Skipped {
+			leftOut[s.File] = true
+		}
+		out.Expanded = slices.DeleteFunc(slices.Clone(all), func(f string) bool { return leftOut[f] })
 	}
 	resolver := imports.NewResolver(req.Tree, req.Roots)
 	var before *imports.Resolver
@@ -186,8 +198,7 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 			existed[f] = true
 		}
 	}
-	for i, f := range all {
-		checked := i < len(files)
+	for _, f := range all {
 		for _, st := range statements[f] {
 			targets := resolver.Resolve(st)
 			var created []string
@@ -205,9 +216,6 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 					continue
 				}
 				isCreated := len(r.rule.Violations(st, created)) > 0
-				if !checked && !isCreated {
-					continue
-				}
 				meta := rs.meta[r.id]
 				out.Matches = append(out.Matches, Match{
 					File: f, Line: st.Line, Col: st.Col, Rule: r.id, Fails: r.fails, Created: isCreated,
@@ -271,53 +279,79 @@ var extractionRules = map[string]string{
 
 // extract reads the import statements of files, which are relative to root and sit at+file under the repository root.
 // It returns them by file, each file's in source order. A file that cannot be read as text has none.
-func (rs *RuleSet) extract(ctx context.Context, root, at string, files []string) (map[string][]imports.Statement, error) {
+func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others []string) (map[string][]imports.Statement, []Skipped, error) {
 	scratch, err := scratchDir()
 	if err != nil {
-		return nil, errScanSetup
+		return nil, nil, errScanSetup
 	}
 	defer func() { _ = os.RemoveAll(scratch) }() // Best-effort scratch cleanup cannot change the extraction.
 	if err := writeConfig(scratch); err != nil {
-		return nil, errScanSetup
+		return nil, nil, errScanSetup
 	}
 	if err := writeFile(filepath.Join(scratch, treeDir, "sgconfig.yml"), []byte("ruleDirs: [../rules]\nutilDirs: [../utils]\n")); err != nil {
-		return nil, errScanSetup
+		return nil, nil, errScanSetup
 	}
 	for id, body := range extractionRules {
 		doc := "id: " + id + "\nlanguage: python\nseverity: hint\nmessage: import\n" + body
 		if err := os.WriteFile(filepath.Join(scratch, "rules", id+".yml"), []byte(doc), 0o644); err != nil {
-			return nil, errScanSetup
+			return nil, nil, errScanSetup
 		}
 	}
 	byStaged := map[string]int{}
 	staged := 0
+	optional := map[string]bool{}
+	for _, f := range others {
+		optional[f] = true
+	}
+	var skipped []Skipped
 	for i, f := range files {
 		if !filepath.IsLocal(filepath.FromSlash(f)) {
-			return nil, errors.New("a Python file is not inside the scanned tree")
+			return nil, nil, errors.New("a Python file is not inside the scanned tree")
 		}
-		source, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
+		name := filepath.Join(root, filepath.FromSlash(f))
+		if optional[f] {
+			info, err := os.Lstat(name)
+			if err != nil {
+				reason, fix := "it cannot be inspected", "check its permissions and make it accessible"
+				if os.IsNotExist(err) {
+					reason, fix = "it is absent from the worktree", "restore the file or include its directory in the sparse checkout"
+				}
+				skipped = append(skipped, Skipped{File: f, Reason: reason, Fix: fix})
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				skipped = append(skipped, Skipped{File: f, Reason: "it is not a regular file", Fix: "replace it with a regular Python file, or exclude it"})
+				continue
+			}
+		}
+		source, err := os.ReadFile(name)
 		if err != nil {
-			return nil, &ReadError{File: f}
+			if optional[f] {
+				skipped = append(skipped, Skipped{File: f, Reason: "it cannot be read", Fix: "check its permissions and save it as a readable file"})
+				continue
+			}
+			return nil, nil, &ReadError{File: f}
 		}
 		source, reason := toUTF8(source)
 		if reason != "" {
+			skipped = append(skipped, Skipped{File: f, Reason: reason})
 			continue
 		}
 		source = bytes.ReplaceAll(source, []byte(suppressionMarker), []byte("ast_grep_ignore"))
-		name, err := stageSource(filepath.Join(scratch, treeDir), at+f, i, source)
+		name, err = stageSource(filepath.Join(scratch, treeDir), at+f, i, source)
 		if err != nil {
-			return nil, errScanSetup
+			return nil, nil, errScanSetup
 		}
 		byStaged[name] = i
 		staged++
 	}
 	out := map[string][]imports.Statement{}
 	if staged == 0 {
-		return out, nil
+		return out, skipped, nil
 	}
 	stdout, err := rs.run(ctx, scratch, treeDir, filepath.Join(scratch, treeDir, "sgconfig.yml"), "scan", "--json=stream", ".")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	type found struct {
 		imports.Statement
@@ -345,11 +379,11 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files []string)
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return nil, errors.New("ast-grep scan returned unreadable output")
+			return nil, nil, errors.New("ast-grep scan returned unreadable output")
 		}
 		i, ok := byStaged[strings.TrimPrefix(filepath.ToSlash(m.File), "./")]
 		if !ok {
-			return nil, errors.New("ast-grep scan returned unreadable output")
+			return nil, nil, errors.New("ast-grep scan returned unreadable output")
 		}
 		start, end := m.Range.ByteOffset.Start, m.Range.ByteOffset.End
 		switch m.RuleID {
@@ -385,7 +419,7 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files []string)
 			out[files[i]] = append(out[files[i]], s.Statement)
 		}
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
 // importNames keeps the imported names of the pieces ast-grep captured: it drops the commas, parentheses, line
@@ -620,7 +654,7 @@ func (rs *RuleSet) runExamples(ctx context.Context, entries []entry) ([][][]exam
 	if n == 0 {
 		return found, nil
 	}
-	statements, err := rs.extract(ctx, root, "", files)
+	statements, _, err := rs.extract(ctx, root, "", files, nil)
 	if err != nil {
 		return nil, err
 	}

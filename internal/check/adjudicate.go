@@ -110,7 +110,7 @@ func (v *verdict) unreadableFiles(skipped []rules.Skipped) map[string]bool {
 		out[s.File] = true
 		v.counts.warns++
 		v.diags = append(v.diags, diag.Diagnostic{File: s.File, Line: 1, Col: 1, Code: codeEncoding, Sev: diag.Warning, Kind: diag.Notice,
-			Msg: "file not scanned: " + s.Reason + ". Fix: add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8"})
+			Msg: "file not scanned: " + s.Reason + ". Fix: " + cmp.Or(s.Fix, "add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8")})
 	}
 	return out
 }
@@ -162,7 +162,7 @@ func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 		s := site{m.File, m.Line, m.Rule}
 		untouched := !j.touched.has(m.File, m.Line)
 		if untouched && !m.Created {
-			if j.legacy && !legacyOptedOut[s] {
+			if j.legacy && slices.Contains(j.files, m.File) && !legacyOptedOut[s] {
 				v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg, Authored: m.Msg})
 				v.counts.legacy++
 			}
@@ -209,14 +209,15 @@ func (v *verdict) parseNotices(j judgment) {
 // and never change the exit, since an edge june cannot see only costs a finding. Each is placed on the first statement it concerns.
 func (v *verdict) importNotices(j judgment) {
 	var first *rules.Position
-	created := map[rules.Position]bool{}
+	created := map[rules.Position]int{}
 	for _, p := range j.imports.Created {
-		created[p] = true
+		created[p]++
 	}
-	counted := map[rules.Position]bool{}
 	for _, p := range j.imports.Judged {
-		if (created[p] || j.touched.has(p.File, p.Line)) && !counted[p] {
-			counted[p] = true
+		if created[p] > 0 || j.touched.has(p.File, p.Line) {
+			if created[p] > 0 {
+				created[p]--
+			}
 			v.counts.importStatements++
 			if first == nil {
 				first = &p

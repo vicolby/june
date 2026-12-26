@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -32,6 +30,11 @@ func judgeImports(ctx context.Context, env Env, rs *rules.RuleSet, proj project,
 		return rules.ImportsScan{}, importsFailure(err, "reading imports")
 	}
 	scanned.Matches = mergeMatches(scanned.Matches, imported.Matches)
+	for _, s := range imported.Skipped {
+		if !slices.Contains(files, s.File) {
+			scanned.Skipped = append(scanned.Skipped, s)
+		}
+	}
 	beyond := slices.DeleteFunc(slices.Clone(imported.Expanded), func(f string) bool { return slices.Contains(files, f) })
 	if len(beyond) > 0 {
 		more, err := rs.Scan(ctx, root, proj.prefix, beyond)
@@ -86,38 +89,31 @@ func pathChange(ctx context.Context, env Env, proj project, skip *excluder, tree
 	var others []string
 	for _, p := range tree.files {
 		rel, ok := strings.CutPrefix(p, proj.prefix)
-		if ok && path.Ext(p) == ".py" && !changed[rel] && !skip.excluded(rel) {
+		rel = strings.TrimSuffix(rel, "/")
+		if ok && path.Ext(rel) == ".py" && !changed[rel] && !skip.excluded(rel) {
 			others = append(others, rel)
 		}
 	}
 	var err error
+	var skipped []rules.Skipped
 	if sc.image != nil {
-		others, err = stageImporters(ctx, env, *sc.image, proj.prefix, others, post)
-	} else {
-		others = readable(env.Dir, others)
+		others, skipped, err = stageImporters(ctx, env, *sc.image, proj.prefix, others, post)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &rules.PathChange{Before: slices.Sorted(maps.Keys(before)), Others: others}, nil
-}
-
-// readable keeps the files that are regular files below dir, which a local run can read as they are now.
-func readable(dir string, files []string) []string {
-	return slices.DeleteFunc(files, func(f string) bool {
-		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f)))
-		return err != nil || !info.Mode().IsRegular()
-	})
+	return &rules.PathChange{Before: slices.Sorted(maps.Keys(before)), Others: others, Skipped: skipped}, nil
 }
 
 // stageImporters writes the files of a staged or ref run as the change leaves them, from the index or the to-ref and never
 // from the worktree, into post, and returns those that were regular files. One process reads each batch of blobs.
-func stageImporters(ctx context.Context, env Env, rng gitRange, prefix string, files []string, post *postImage) ([]string, error) {
+func stageImporters(ctx context.Context, env Env, rng gitRange, prefix string, files []string, post *postImage) ([]string, []rules.Skipped, error) {
 	listing, err := afterBlobs(ctx, env, rng)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var staged []string
+	var skipped []rules.Skipped
 	for start := 0; start < len(files); start += blobsPerRead {
 		batch := files[start:min(start+blobsPerRead, len(files))]
 		var shas []string
@@ -128,21 +124,28 @@ func stageImporters(ctx context.Context, env Env, rng gitRange, prefix string, f
 		}
 		contents, err := readBlobs(ctx, env, shas)
 		if err != nil {
-			return nil, refusef("git could not read the files that import (%v). Fix: run git status to see why", err)
+			return nil, nil, refusef("git could not read the files that import (%v). Fix: run git status to see why", err)
 		}
 		for _, f := range batch {
 			blob, ok := listing[prefix+f]
 			content, read := contents[blob.sha]
 			if !ok || !strings.HasPrefix(blob.mode, "100") || !read {
+				reason := "its Git blob cannot be read"
+				if !ok {
+					reason = "it is absent from the selected Git snapshot"
+				} else if !strings.HasPrefix(blob.mode, "100") {
+					reason = "it is not a regular file in the selected Git snapshot"
+				}
+				skipped = append(skipped, rules.Skipped{File: f, Reason: reason, Fix: "restore a readable regular file in the index or selected ref"})
 				continue
 			}
 			if err := post.write(f, content); err != nil {
-				return nil, refusef("a temporary copy of %q cannot be created. Fix: check temporary directory permissions and run june again", f)
+				return nil, nil, refusef("a temporary copy of %q cannot be created. Fix: check temporary directory permissions and run june again", f)
 			}
 			staged = append(staged, f)
 		}
 	}
-	return staged, nil
+	return staged, skipped, nil
 }
 
 // afterBlobs lists the files of the tree a staged or ref run judges with their mode and blob: the index, or the to-ref.

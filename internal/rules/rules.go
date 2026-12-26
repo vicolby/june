@@ -225,7 +225,7 @@ type Scanned struct {
 	OptOuts []OptOut
 	// ParseErrors lists the line spans where the parser recovered from a syntax error, sorted by file path and starting line.
 	ParseErrors []ParseError
-	// Skipped lists the files that could not be read as text and so were not scanned, in the order given.
+	// Skipped lists the files left out of the scan, in the order given.
 	Skipped []Skipped
 }
 
@@ -266,6 +266,7 @@ const parseErrorRule = "id: " + parseErrorID + "\nlanguage: python\nseverity: hi
 type Skipped struct {
 	File   string
 	Reason string
+	Fix    string
 }
 
 // OptOut is one inline opt-out comment, including malformed attempts. Line and Col are one-based.

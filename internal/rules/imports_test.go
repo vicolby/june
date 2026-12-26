@@ -770,7 +770,7 @@ func TestImportsMarksAnEdgeThatAPathChangeCreatedAndReadsTheOtherFiles(t *testin
 	}
 }
 
-func TestImportsReportsNoFindingsForUnchangedEdgesOfOtherFiles(t *testing.T) {
+func TestImportsRetainsUnchangedMatchesWithoutMarkingThemCreated(t *testing.T) {
 	rs := domainSet(t, "")
 	root := tree(t, map[string]string{
 		"app/domain/a.py": "x = 1\n",
@@ -780,8 +780,8 @@ func TestImportsReportsNoFindingsForUnchangedEdgesOfOtherFiles(t *testing.T) {
 		Root: root, Files: []string{"app/domain/a.py"}, Tree: pathChangeAfter,
 		Paths: &rules.PathChange{Before: append(slices.Clone(pathChangeBefore), "app/infra/db.py"), Others: []string{"app/domain/b.py"}},
 	})
-	if err != nil || len(res.Matches) != 0 || len(res.Created) != 0 {
-		t.Errorf("Imports = %+v, %v, want no findings or created edges", res, err)
+	if err != nil || len(res.Matches) != 1 || res.Matches[0].Created || len(res.Created) != 0 {
+		t.Errorf("Imports = %+v, %v, want one existing match and no created edge", res, err)
 	}
 }
 
@@ -803,5 +803,20 @@ func TestImportsWithoutAPathChangeMarksNothingCreated(t *testing.T) {
 	res, err := rs.Imports(context.Background(), rules.ImportsRequest{Root: root, Files: []string{"app/domain/a.py"}, Tree: pathChangeAfter})
 	if err != nil || len(res.Matches) != 1 || res.Matches[0].Created || len(res.Created) != 0 {
 		t.Errorf("Imports = %+v, %v, want one match that is not created", res, err)
+	}
+}
+
+func TestImportsRetainsMatchesForOptOutCardinality(t *testing.T) {
+	rs := domainSet(t, "")
+	root := tree(t, map[string]string{"app/domain/a.py": "import app.infra; from app.infra import db  # june: ignore[DOM01] exception\n"})
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{
+		Root: root, Tree: pathChangeAfter,
+		Paths: &rules.PathChange{Before: pathChangeBefore, Others: []string{"app/domain/a.py"}},
+	})
+	if err != nil || len(res.Matches) != 2 {
+		t.Fatalf("Imports = %+v, %v, want both matches for line-level opt-out eligibility", res, err)
+	}
+	if res.Matches[0].Created || !res.Matches[1].Created || res.Matches[0].Line != 1 || res.Matches[1].Line != 1 || res.Matches[0].Col >= res.Matches[1].Col {
+		t.Errorf("Matches = %+v, want the existing and created statements on the same line", res.Matches)
 	}
 }
