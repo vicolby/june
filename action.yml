@@ -1,5 +1,5 @@
 name: june
-description: Check the lines a change touches against your guideline rules. Installs june and ast-grep, then runs june.
+description: Check the code and files a change touches against your guideline rules. Installs june and ast-grep, then runs june.
 inputs:
   version:
     description: june release to install, X.Y.Z. Default is the release the action is pinned to (uses vicolby/june@vX.Y.Z); required for any other ref.

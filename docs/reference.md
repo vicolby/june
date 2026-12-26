@@ -12,7 +12,7 @@ Version 1 checks Python only: files ending in `.py`. `.pyi` stubs and scripts wi
 
 ## Why june
 
-june is not a linter with a rule set. It enforces your own team's guidelines as ast-grep rules, on the lines a change touches. Compared with the usual alternatives, as of the versions current when this was written:
+The comparison below focuses on [code rules](../README.md#features), as of the versions current when this was written. For directory layout checks, see [structure rules](#structure-rules).
 
 | | june | ruff + reviewdog | Semgrep with a baseline |
 | --- | --- | --- | --- |
@@ -21,7 +21,7 @@ june is not a linter with a rule set. It enforces your own team's guidelines as 
 | Rule quality | A rule whose examples misbehave is refused. | Not applicable. | Rule tests are optional (`semgrep --test`). |
 | Network | None on the check path. | None for ruff; reviewdog's [default local reporter](https://github.com/reviewdog/reviewdog#reporter-local--reporterlocal-default) filters locally without posting to a forge. Forge API reporters use the network. | Registry rules, metrics and version checks use the network; avoid those requests with local rules and `--metrics=off --disable-version-check` ([CLI reference](https://docs.semgrep.dev/cli-reference)). |
 
-Pick ruff for the standard Python lint rules, and Semgrep for a large shared rule registry or taint analysis. Pick june when the rules are your own guidelines, an AI agent has to fix their failures, and the gate must be the same everywhere. It is Python only in version 1.
+Pick ruff for the standard Python lint rules, and Semgrep for a large shared rule registry or taint analysis. Pick june when the rules are your own guidelines, an AI agent has to fix their failures, and the gate must be the same everywhere. Code rules check Python only in version 1.
 
 ## Install
 
