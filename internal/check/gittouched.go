@@ -194,7 +194,7 @@ func (v workView) Close() error {
 }
 
 // prepareIndex builds the view of a local run: the untracked files, flagged entries and exclusions it must see.
-// The caller's index is preserved unless they need a private overlay, which the caller removes with Close.
+// The caller's index is always preserved. When a private overlay is needed, the caller removes it with Close.
 // A refusal is a complete "<cause>. Fix: <instruction>" sentence.
 func prepareIndex(ctx context.Context, env Env, proj project, skip *excluder) (workView, error) {
 	view := workView{env: env, excluded: touchedSet{}}
@@ -468,7 +468,7 @@ type postImage struct{ dir string }
 // Dir is the root of the tree, or "" when no file was staged and the scan reads the worktree.
 func (p *postImage) Dir() string { return p.dir }
 
-// write stores content where a later scan reads it, under the repo-relative path.
+// write stores content where a later scan reads it, under the path relative to the working directory.
 func (p *postImage) write(rel string, content []byte) error {
 	if p.dir == "" {
 		dir, err := os.MkdirTemp("", "june-post-")
