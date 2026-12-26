@@ -98,6 +98,8 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 		}
 	}
 	before := maps.Clone(inBase)
+	// --ignore-submodules=dirty overrides diff.ignoreSubmodules and submodule.<name>.ignore, so an added, deleted
+	// or retyped gitlink stays visible, yet skips the per-submodule dirt scan, whose M records are filtered out anyway.
 	args := []string{"diff"}
 	if r.staged {
 		args = append(args, "--cached")
