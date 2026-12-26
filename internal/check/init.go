@@ -13,19 +13,10 @@ import (
 	"github.com/vicolby/june/internal/rules"
 )
 
-// CIProvider names the CI system init writes a snippet for.
-type CIProvider string
-
-// The CI systems init knows. The empty CIProvider means ProviderGitHub; anything else is a refusal.
-const (
-	ProviderGitHub CIProvider = "github"
-	ProviderGitLab CIProvider = "gitlab"
-)
-
 // InitRequest asks for a project to be set up.
 type InitRequest struct {
-	// CI selects ProviderGitHub or ProviderGitLab; empty means ProviderGitHub.
-	CI CIProvider
+	// CI selects github or gitlab; empty means github.
+	CI string
 	// Version is the june release the snippets pin, as stamped into the binary; anything but X.Y.Z leaves a placeholder.
 	Version string
 }
@@ -109,9 +100,9 @@ func Init(ctx context.Context, env Env, req InitRequest) (Result, error) {
 	out := output{format: diag.Text}
 	provider := req.CI
 	if provider == "" {
-		provider = ProviderGitHub
+		provider = "github"
 	}
-	if provider != ProviderGitHub && provider != ProviderGitLab {
+	if provider != "github" && provider != "gitlab" {
 		return out.refuse(fmt.Sprintf("unknown CI provider %q. Fix: use june init --ci github or june init --ci gitlab", provider)), nil
 	}
 	root, prefix, err := repoLocation(ctx, env)
@@ -159,7 +150,7 @@ func Init(ctx context.Context, env Env, req InitRequest) (Result, error) {
 	}
 
 	ciPath, ciBody := ".github/workflows/june.yml", githubWorkflow
-	if provider == ProviderGitLab {
+	if provider == "gitlab" {
 		ciPath, ciBody = ".june/gitlab-ci.yml", gitlabInclude
 	}
 	files := []struct{ rel, body string }{

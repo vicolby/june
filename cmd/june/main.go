@@ -235,7 +235,7 @@ func initProject(ctx context.Context, args []string, stdout, stderr io.Writer, e
 	if fs.NArg() > 0 {
 		return usageError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
 	}
-	res, err := check.Init(ctx, env, check.InitRequest{CI: check.CIProvider(*ci), Version: version})
+	res, err := check.Init(ctx, env, check.InitRequest{CI: *ci, Version: version})
 	return finish(env.Dir, stdout, stderr, res, err)
 }
 
