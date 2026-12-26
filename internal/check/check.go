@@ -86,7 +86,8 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	req.Format = formatFor(env, req)
+	ci := parseCI(env)
+	req.Format = formatFor(ci, req)
 	req.stepSummary = env.Vars["GITHUB_STEP_SUMMARY"]
 	proj, err := findProject(ctx, env)
 	if err != nil {
@@ -102,7 +103,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		return settle(ctx, req, err)
 	}
 
-	touched, sc, err := findTouched(ctx, env, req, proj, skip, rs.HasStructure())
+	touched, sc, err := findTouched(ctx, env, ci, req, proj, skip, rs.HasStructure())
 	if sc.scanDir != "" {
 		defer func() { _ = os.RemoveAll(sc.scanDir) }()
 	}
@@ -231,11 +232,11 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 			lines += touched.lineCount(f)
 		}
 	}
-	if lines == 0 && pullRequestEvent(env) {
+	if lines == 0 && ci.pullRequest() {
 		base := sc.base
 		if base == "" || sc.source == sourceRefs || sc.source == sourceStaged {
 			// Supplied lines and pre-commit scopes do not identify the PR base.
-			base, _, _ = eventBase(env)
+			base = ci.pullBase
 		}
 		if base != "" {
 			head, herr := git(ctx, env, "", "rev-parse", "HEAD^{commit}")
@@ -269,7 +270,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
 	}
 	if sc.base != "" {
-		sum += "; base " + sc.base + " (" + sc.source + ")"
+		sum += "; base " + sc.base + " (" + sc.source.String() + ")"
 	}
 	if excluded > 0 {
 		sum += "; " + count(excluded, "file") + " excluded"
@@ -298,7 +299,7 @@ func Verify(ctx context.Context, env Env, v VerifyRequest) (Result, error) {
 		return Result{}, errors.New("check: Env.Dir is empty")
 	}
 	req := Request{Format: v.Format}
-	req.Format = formatFor(env, req)
+	req.Format = formatFor(parseCI(env), req)
 	if req.Format == diag.GitLab {
 		req.Format = diag.Text // verify has no findings, and an empty report would stand for a clean check
 	}
@@ -433,15 +434,15 @@ func count(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// formatFor is the requested format, else the native one of the CI that env says it runs in.
-func formatFor(env Env, req Request) diag.Format {
+// formatFor is the requested format, else the native one of the CI that ci says it runs in.
+func formatFor(ci ciContext, req Request) diag.Format {
 	if req.Format != "" {
 		return req.Format
 	}
 	switch {
-	case onGitHub(env):
+	case ci.github:
 		return diag.GitHub
-	case onGitLab(env):
+	case ci.gitlab:
 		return diag.GitLab
 	}
 	return diag.Text
@@ -449,18 +450,13 @@ func formatFor(env Env, req Request) diag.Format {
 
 // findTouched picks the touched-line adapter: the supplied list, else git against Base or an inferred base.
 // The scope is zero for a supplied list. The touched set is never "every line": what cannot be known is refused.
-func findTouched(ctx context.Context, env Env, req Request, proj project, skip *excluder, snapshot bool) (touchedSet, scope, error) {
+func findTouched(ctx context.Context, env Env, ci ciContext, req Request, proj project, skip *excluder, snapshot bool) (touchedSet, scope, error) {
 	if req.Changed == nil {
-		if req.Base != "" {
-			return gitTouched(ctx, env, proj, req.Base, sourceFlag, req.IgnoreSpace, skip, snapshot)
+		choice, err := resolveBase(ctx, env, ci, req, proj.cfg)
+		if err != nil {
+			return nil, scope{}, err
 		}
-		if base := mergeRequestBase(ctx, env); base != "" {
-			return gitTouched(ctx, env, proj, base, sourceMR, req.IgnoreSpace, skip, snapshot)
-		}
-		if proj.cfg.Base != "" && env.Vars["PRE_COMMIT"] != "1" {
-			return gitTouched(ctx, env, proj, proj.cfg.Base, sourceConfig, req.IgnoreSpace, skip, snapshot)
-		}
-		return gitTouched(ctx, env, proj, "", "", req.IgnoreSpace, skip, snapshot)
+		return gitTouched(ctx, env, proj, choice, req.IgnoreSpace, skip, snapshot)
 	}
 	if req.IgnoreSpace {
 		return nil, scope{}, refusef("--ignore-whitespace has no effect on --changed-lines, which already names the touched lines. Fix: drop --ignore-whitespace, or drop --changed-lines to let june read git")
@@ -485,32 +481,6 @@ func findTouched(ctx context.Context, env Env, req Request, proj project, skip *
 		return nil, scope{}, readErr
 	}
 	return touched, scope{paths: paths}, nil
-}
-
-// onGitLab reports whether the run is a GitLab CI job.
-func onGitLab(env Env) bool { return env.Vars["GITLAB_CI"] == "true" }
-
-// mergeRequestBase is the commit a GitLab merge request pipeline judges from, or "" outside one.
-// Detached pipelines use the diff base. Merged results and merge trains check out a merge commit,
-// so the merge request's own changes are that commit's first parent through HEAD.
-// CI_MERGE_REQUEST_TARGET_BRANCH_SHA is never used for this: it is the target branch tip, which on a later
-// merge train car sits behind the first parent and would blame this merge request for the cars ahead of it.
-// An unresolvable first parent comes back as "HEAD^1", which the git adapter refuses with a named fix.
-func mergeRequestBase(ctx context.Context, env Env) string {
-	if !onGitLab(env) {
-		return ""
-	}
-	switch env.Vars["CI_MERGE_REQUEST_EVENT_TYPE"] {
-	case "merged_result", "merge_train":
-		if out, err := git(ctx, env, "", "rev-parse", "--verify", "--quiet", "HEAD^1^{commit}"); err == nil {
-			if sha := strings.TrimSpace(out); sha != "" {
-				return sha
-			}
-		}
-		return "HEAD^1"
-	default:
-		return env.Vars["CI_MERGE_REQUEST_DIFF_BASE_SHA"]
-	}
 }
 
 // refusal is the error for a run that cannot produce a verdict, as opposed to an internal failure.

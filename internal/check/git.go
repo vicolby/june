@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +22,8 @@ import (
 // scanDir is a temporary tree of the diff post-image for a staged or ref run; empty means the worktree.
 // The caller removes scanDir when it is set.
 type scope struct {
-	base, source, scanDir string
+	base, scanDir string
+	source        baseSource
 	// notRegular counts changed .py paths june left out because they are not regular files.
 	notRegular int
 	notPresent int
@@ -42,86 +42,17 @@ type gitRange struct {
 // fullDepth is the fix for a GitLab clone too shallow to hold the merge request diff base.
 const fullDepth = "clone the full history, with GIT_DEPTH: 0 in the GitLab CI job variables"
 
-const (
-	sourceFlag     = "--base"
-	sourceConfig   = "base in .june/config.yml"
-	sourceMR       = "merge request diff base"
-	sourceUpstream = "upstream branch"
-	sourceDefault  = "remote default branch"
-	sourcePull     = "pull request base"
-	sourceMerge    = "merge group base"
-	sourceRefs     = "pre-commit refs"
-	sourceStaged   = "staged diff"
-)
-
-// onGitHub reports whether env is a GitHub Actions run.
-func onGitHub(env Env) bool { return env.Vars["GITHUB_ACTIONS"] == "true" }
-
-// eventBase is the base a GitHub event names: the remote-tracking ref of the branch a pull request
-// targets (actions/checkout fetches it with fetch-depth: 0), or the commit a merge group is queued on.
-// It returns an empty base outside those events and a refusal for an unreadable or invalid merge group payload.
-func eventBase(env Env) (base, source string, err error) {
-	if !onGitHub(env) {
-		return "", "", nil
-	}
-	switch env.Vars["GITHUB_EVENT_NAME"] {
-	case "pull_request", "pull_request_target":
-		if ref := env.Vars["GITHUB_BASE_REF"]; ref != "" {
-			return "origin/" + ref, sourcePull, nil
-		}
-	case "merge_group":
-		// GITHUB_BASE_REF is empty for a merge group; the event payload has merge_group.base_sha.
-		data, err := os.ReadFile(env.Vars["GITHUB_EVENT_PATH"])
-		if err != nil {
-			return "", "", refusef("the merge group event payload cannot be read (%v). Fix: provide a readable GITHUB_EVENT_PATH, or pass --base REF", err)
-		}
-		var payload struct {
-			MergeGroup struct {
-				BaseSHA string `json:"base_sha"`
-			} `json:"merge_group"`
-		}
-		if json.Unmarshal(data, &payload) != nil || !isObjectID(payload.MergeGroup.BaseSHA) {
-			return "", "", refusef("the merge group event payload has no valid merge_group.base_sha. Fix: provide the merge_group event payload in GITHUB_EVENT_PATH, or pass --base REF")
-		}
-		return payload.MergeGroup.BaseSHA, sourceMerge, nil
-	}
-	return "", "", nil
-}
-
-// isObjectID reports whether s is a full git object name in hex, SHA-1 or SHA-256.
-func isObjectID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-func pullRequestEvent(env Env) bool {
-	if !onGitHub(env) {
-		return false
-	}
-	event := env.Vars["GITHUB_EVENT_NAME"]
-	return event == "pull_request" || event == "pull_request_target"
-}
-
-// gitTouched finds the lines a change added or edited.
-// An empty base follows the inference order documented in README.md under Usage.
+// gitTouched finds the lines a change added or edited, against the base resolveBase chose.
 // Refs and the staged diff are read from the Env, never from the process.
 // A ref run reads the to-ref from the object store. A staged or ref run scans that diff's
 // post-image, not the worktree. A local run includes the worktree and untracked files.
-// source says where a non-empty base came from, so a refusal can name the right fix.
+// choice.source says where the base came from, so a refusal can name the right fix.
 // ignoreSpace reads the patch with git diff -w, so a line that differs from its old self only in whitespace is not touched.
 // Paths are relative to env.Dir. A refusal is a complete "<cause>. Fix: <instruction>" sentence.
 // A git failure that a cancelled context caused is left for the caller to settle as the cancellation.
-func gitTouched(ctx context.Context, env Env, proj project, base, source string, ignoreSpace bool, skip *excluder, snapshot bool) (touchedSet, scope, error) {
-	sc := scope{base: base, source: source}
-	staged := false
-	toRef := ""
+func gitTouched(ctx context.Context, env Env, proj project, choice baseChoice, ignoreSpace bool, skip *excluder, snapshot bool) (touchedSet, scope, error) {
+	sc := scope{base: choice.ref, source: choice.source}
+	base, staged, toRef := choice.ref, choice.staged, choice.toRef
 	scanDir := ""
 	keepScan := false
 	defer func() {
@@ -129,62 +60,6 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 			_ = os.RemoveAll(scanDir)
 		}
 	}()
-	// A caller-resolved GitLab or config base must still yield to pre-commit refs or a GitHub event base.
-	if source != sourceFlag {
-		from, to := env.Vars["PRE_COMMIT_FROM_REF"], env.Vars["PRE_COMMIT_TO_REF"]
-		if from != "" && to != "" {
-			base, toRef = from, to
-			sc = scope{base: base, source: sourceRefs}
-		} else {
-			eb, src, err := eventBase(env)
-			if err != nil {
-				return nil, scope{}, err
-			}
-			if eb != "" {
-				base = eb
-				sc = scope{base: base, source: src}
-			}
-		}
-	}
-	if strings.HasPrefix(base, "-") {
-		return nil, scope{}, refusef("the base %q is not a git ref. Fix: pass a branch, tag or commit to --base", base)
-	}
-
-	if _, err := git(ctx, env, "", "rev-parse", "--is-inside-work-tree"); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return nil, scope{}, refusef("git was not found, so the touched lines cannot be found. Fix: install git and put it on PATH, or pass --changed-lines FILE")
-		}
-		said := gitSaid(err)
-		if root, ok := dubiousRoot(said); ok {
-			return nil, scope{}, refusef("git refuses to use this repository (%s). Fix: git config --global --add safe.directory %s", said, shellQuote(root))
-		}
-		if !strings.Contains(said, "dubious ownership") && (said == "" || strings.Contains(said, "not a git repository")) {
-			return nil, scope{}, refusef("the touched lines cannot be found because %s is not inside a git work tree. Fix: run june inside the repository, or pass --changed-lines FILE", filepath.Base(env.Dir))
-		}
-		return nil, scope{}, refusef("git could not inspect the repository (%s). Fix: run git rev-parse --is-inside-work-tree to see why", said)
-	}
-	if base == "" {
-		if env.Vars["PRE_COMMIT"] == "1" {
-			staged = true
-			sc = scope{base: "HEAD", source: sourceStaged}
-		} else {
-			// actions/checkout makes the pushed branch track itself, so an upstream there would be HEAD and judge nothing.
-			pushed := onGitHub(env) && env.Vars["GITHUB_EVENT_NAME"] == "push"
-			inferred, got := "", ""
-			if !pushed {
-				inferred, got = inferBase(ctx, env)
-			}
-			if inferred == "" && onGitHub(env) {
-				event := env.Vars["GITHUB_EVENT_NAME"]
-				return nil, scope{}, refusef("a %s event has no pull request base, so the touched lines cannot be found. Fix: pass --base REF (for example --base origin/main) with fetch-depth: 0 on actions/checkout, or run june on pull_request", event)
-			}
-			if inferred == "" {
-				return nil, scope{}, refusef("no base branch can be inferred because the current branch has no upstream and the repository has no remote default branch. Fix: pass --base REF, or --changed-lines FILE")
-			}
-			base = inferred
-			sc = scope{base: base, source: got}
-		}
-	}
 
 	var mb string
 	if staged {
@@ -682,9 +557,27 @@ func writeScanFile(dir *string, rel string, content []byte) error {
 	return os.WriteFile(path, content, 0o644)
 }
 
+// requireWorkTree refuses a directory that is not inside a git work tree, or that git cannot inspect.
+func requireWorkTree(ctx context.Context, env Env) error {
+	if _, err := git(ctx, env, "", "rev-parse", "--is-inside-work-tree"); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return refusef("git was not found, so the touched lines cannot be found. Fix: install git and put it on PATH, or pass --changed-lines FILE")
+		}
+		said := gitSaid(err)
+		if root, ok := dubiousRoot(said); ok {
+			return refusef("git refuses to use this repository (%s). Fix: git config --global --add safe.directory %s", said, shellQuote(root))
+		}
+		if !strings.Contains(said, "dubious ownership") && (said == "" || strings.Contains(said, "not a git repository")) {
+			return refusef("the touched lines cannot be found because %s is not inside a git work tree. Fix: run june inside the repository, or pass --changed-lines FILE", filepath.Base(env.Dir))
+		}
+		return refusef("git could not inspect the repository (%s). Fix: run git rev-parse --is-inside-work-tree to see why", said)
+	}
+	return nil
+}
+
 // inferBase picks the base of a bare run: the upstream branch of HEAD, else the default branch of origin.
 // It returns "" when neither exists. Both are local reads; nothing is fetched.
-func inferBase(ctx context.Context, env Env) (base, source string) {
+func inferBase(ctx context.Context, env Env) (base string, source baseSource) {
 	if out, err := git(ctx, env, "", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); err == nil {
 		if name := strings.TrimSpace(out); name != "" {
 			return name, sourceUpstream
@@ -695,7 +588,7 @@ func inferBase(ctx context.Context, env Env) (base, source string) {
 			return name, sourceDefault
 		}
 	}
-	return "", ""
+	return "", sourceNone
 }
 
 func exactPathspec(name string) string {
