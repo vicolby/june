@@ -52,16 +52,10 @@ See [Writing rules](docs/writing-rules.md).
 brew install vicolby/tap/june
 ```
 
+Set `JUNE_INSTALL_AST_GREP=1` to also install the required ast-grep with npm.
+
 ```sh
 curl -fsSL https://github.com/vicolby/june/releases/download/vX.Y.Z/install.sh | JUNE_VERSION=X.Y.Z sh
 ```
 
-```sh
-june init
-```
-
 Flags, config, CI setup, exit codes and release verification are in the [reference](docs/reference.md).
-
-## License
-
-[MIT](LICENSE).
