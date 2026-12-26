@@ -352,13 +352,7 @@ Install june with Homebrew. The hook runs without filenames when Python files ar
 
 ## Exit codes
 
-| Code | Meaning |
-| --- | --- |
-| `0` | No error-severity finding on a touched line. |
-| `1` | An error-severity finding on a touched line with no valid opt-out. |
-| `2` | No verdict: bad usage, bad rules directory, shallow clone, no base, missing, too-old, or unreadable `ast-grep`. Output: `june: error: <cause>. Fix: <instruction>`. |
-
-Warnings, `--legacy` lines and opt-outs never change the exit code.
+See the [exit-code contract](COMPATIBILITY.md#exit-codes-stable) for verdicts and refusals, and the [summary contract](COMPATIBILITY.md#summary-line-stable) for failure output.
 
 Unexpected internal errors include the issue URL and june version, and ask you to report the command you ran.
 

@@ -378,6 +378,17 @@ func git(ctx context.Context, env Env, input string, args ...string) (string, er
 	return out.String(), nil
 }
 
+// headIsBase reports whether HEAD and base name the same commit. A ref git cannot resolve is not the same commit.
+// Only cancellation is an error.
+func headIsBase(ctx context.Context, env Env, base string) (bool, error) {
+	head, herr := git(ctx, env, "", "rev-parse", "HEAD^{commit}")
+	target, terr := git(ctx, env, "", "rev-parse", base+"^{commit}")
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return herr == nil && terr == nil && strings.TrimSpace(head) == strings.TrimSpace(target), nil
+}
+
 // gitError is a failed git run with the first line of what git said on standard error.
 type gitError struct {
 	err    error

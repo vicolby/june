@@ -8,8 +8,8 @@ june is at 0.x. Until 1.0, anything below can change in a minor release, and the
 
 | Code | Meaning |
 | --- | --- |
-| `0` | No unsuppressed error-severity finding on a touched line. |
-| `1` | An error-severity finding on a touched line with no valid opt-out. |
+| `0` | No unsuppressed error-severity finding on a touched line and no non-legacy error-severity structure finding. |
+| `1` | An error-severity finding on a touched line with no valid opt-out, or a non-legacy error-severity structure finding. |
 | `2` | No verdict: bad usage, bad rules, no base, shallow clone, missing or unsupported `ast-grep`. |
 
 No other code is used for a verdict. Warnings, `--legacy` lines and opt-outs never change the code. A run that cannot give a verdict exits 2 and never 0.

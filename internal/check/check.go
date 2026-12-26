@@ -75,8 +75,8 @@ type Result struct {
 	Diags []diag.Diagnostic
 }
 
-// Change judges one change. Exit is 1 if and only if an unsuppressed error-severity match is anchored on a touched line.
-// Exit 2 means june could not produce a verdict and Out says why.
+// Change judges one change and renders its verdict in Out.
+// Exit codes follow the contract in COMPATIBILITY.md.
 // An empty Env.Dir or cancellation returns an error.
 func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if env.Dir == "" {
@@ -128,157 +128,38 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		return settle(ctx, req, err)
 	}
 
-	var ds []diag.Diagnostic
-	var st structureVerdict
+	var structure structureVerdict
 	if rs.HasStructure() {
-		if st, err = judgeStructure(ctx, env, proj, req, sc, skip, rs); err != nil {
+		if structure, err = judgeStructure(ctx, env, proj, req, sc, skip, rs); err != nil {
 			return settle(ctx, req, err)
 		}
-		ds = append(ds, st.diags...)
 	}
-	// A file that cannot be read as text is left out loudly: a warning naming it, and a count in the summary.
-	// Scan reports the slash-separated path it was given, already relative to the working directory.
-	skipped := map[string]bool{}
-	errs, warns, optOutCount := st.errs, st.warns, 0
-	for _, s := range scanned.Skipped {
-		skipped[s.File] = true
-		warns++
-		ds = append(ds, diag.Diagnostic{File: s.File, Line: 1, Col: 1, Code: codeEncoding, Sev: diag.Warning, Kind: diag.Notice,
-			Msg: "file not scanned: " + s.Reason + ". Fix: add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8"})
-	}
-	exit := 0
-	if st.errs > 0 {
-		exit = 1
-	}
-	type site struct {
-		file string
-		line int
-		rule string
-	}
-	optedOut := map[site]bool{}
-	found := map[site]int{}         // matches per line and rule: an opt-out covers a line with exactly one
-	legacyOptOut := map[site]bool{} // valid opt-outs on untouched lines hide their legacy match, silently
-	legacy := st.legacy
-	for _, m := range scanned.Matches {
-		found[site{m.File, m.Line, m.Rule}]++
-	}
-	for _, o := range scanned.OptOuts {
-		path := o.File
-		if !touched.has(path, o.Line) {
-			if o.Problem == "" && found[site{path, o.Line, o.Rule}] == 1 {
-				legacyOptOut[site{path, o.Line, o.Rule}] = true
-			}
-			continue
-		}
-		d := diag.Diagnostic{File: path, Line: o.Line, Col: o.Col, Code: o.Rule, Sev: diag.Warning, Kind: diag.OptOut}
-		if o.Problem == "" {
-			d.Authored = o.Reason
-		}
-		s := site{path, o.Line, o.Rule}
-		switch {
-		case o.Problem != "":
-			d.Code = codeOptOut
-			d.Msg = "malformed opt-out suppresses nothing: " + o.Problem
-		case found[s] == 1:
-			optedOut[s] = true
-			d.Msg = "opt-out: " + o.Reason
-		case found[s] > 1:
-			d.Msg = fmt.Sprintf("opt-out: %s (suppresses nothing: %d %s findings on this line, an opt-out covers exactly one. Fix: fix a violation or split the line)", o.Reason, found[s], o.Rule)
-		default:
-			d.Msg = "opt-out: " + o.Reason + " (suppresses nothing: no " + o.Rule + " finding on this line)"
-		}
-		ds = append(ds, d)
-		optOutCount++
-	}
-	for _, m := range scanned.Matches {
-		path := m.File
-		if !touched.has(path, m.Line) {
-			if req.Legacy && !legacyOptOut[site{path, m.Line, m.Rule}] {
-				ds = append(ds, diag.Diagnostic{File: path, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg, Authored: m.Msg})
-				legacy++
-			}
-			continue
-		}
-		if optedOut[site{path, m.Line, m.Rule}] {
-			continue
-		}
-		sev := diag.Warning
-		if m.Severity == "error" {
-			sev = diag.Error
-			exit = 1
-			errs++
-		} else {
-			warns++
-		}
-		ds = append(ds, diag.Diagnostic{File: path, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: sev, Kind: diag.Finding, Msg: m.Msg, Authored: m.Msg, Note: m.Note, URL: m.URL})
-	}
-	// A touched line inside a syntax error was judged on whatever the parser recovered, so say so once per file.
-	warned := map[string]bool{}
-	for _, pe := range scanned.ParseErrors {
-		line, ok := touched.firstIn(pe.File, pe.From, pe.To)
-		if !ok || warned[pe.File] {
-			continue
-		}
-		warned[pe.File] = true
-		warns++
-		ds = append(ds, diag.Diagnostic{File: pe.File, Line: line, Col: 1, Code: codeParse, Sev: diag.Warning, Kind: diag.Notice,
-			Msg: "a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again"})
-	}
-	lines := 0
-	checked := 0
-	for _, f := range files {
-		if !skipped[f] {
-			checked++
-			lines += touched.lineCount(f)
-		}
-	}
-	if lines == 0 && ci.pullRequest() {
-		base := sc.base
-		if base == "" || sc.source == sourceRefs || sc.source == sourceStaged {
-			// Supplied lines and pre-commit scopes do not identify the PR base.
-			base = ci.pullBase
-		}
-		if base != "" {
-			head, herr := git(ctx, env, "", "rev-parse", "HEAD^{commit}")
-			target, terr := git(ctx, env, "", "rev-parse", base+"^{commit}")
-			if err := ctx.Err(); err != nil {
+
+	v := adjudicate(judgment{
+		scanned: scanned, touched: touched, files: files, structure: structure, scope: sc,
+		excluded: excluded, legacy: req.Legacy, pullRequest: ci.pullRequest(),
+	})
+	if v.emptyPullRequest {
+		if base := pullBase(ci, sc); base != "" {
+			same, err := headIsBase(ctx, env, base)
+			if err != nil {
 				return Result{}, err
 			}
-			if herr == nil && terr == nil && strings.TrimSpace(head) == strings.TrimSpace(target) {
+			if same {
 				return refuse(req, fmt.Sprintf("HEAD is the base %q of this pull request, so nothing was judged. Fix: check out the change under review (with pull_request_target, set ref on actions/checkout to the pull request head), or run june on pull_request", base)), nil
 			}
 		}
-		warns++
-		ds = append(ds, diag.Diagnostic{Kind: diag.Notice, Sev: diag.Warning,
-			Msg: "this pull request judged 0 changed lines. Fix: if it changes Python files, check that the checkout is the change under review (pull_request_target checks out the base branch by default)"})
 	}
-	sum := summary(errs, warns, optOutCount, checked, lines)
-	if n := len(scanned.Skipped); n > 0 {
-		sum += "; " + count(n, "file") + " skipped, not readable as text"
+	return render(req, v.exit, v.diags, summaryFor(v.counts)), nil
+}
+
+// pullBase is the base a pull request that judged no line is checked against, "" when none is known.
+func pullBase(ci ciContext, sc scope) string {
+	if sc.base == "" || sc.source == sourceRefs || sc.source == sourceStaged {
+		// Supplied lines and pre-commit scopes do not identify the PR base.
+		return ci.pullBase
 	}
-	if sc.notRegular > 0 {
-		sum += "; " + count(sc.notRegular, "changed .py path") + " skipped, not regular files (symlink or submodule)"
-	}
-	if sc.notPresent > 0 {
-		sum += "; " + count(sc.notPresent, "changed .py path") + " skipped, absent from sparse checkout"
-	}
-	// With any file excluded the count below says why nothing may have been checked. The accounting of what else was
-	// left out (narrowing, the working directory, deletions, non-regular paths) is not complete enough to claim more.
-	if st.checked > 0 {
-		sum += "; structure: " + checkedDirs(st.checked) + " checked"
-	} else if len(files) == 0 && excluded == 0 {
-		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
-	}
-	if sc.base != "" {
-		sum += "; base " + sc.base + " (" + sc.source.String() + ")"
-	}
-	if excluded > 0 {
-		sum += "; " + count(excluded, "file") + " excluded"
-	}
-	if legacy > 0 {
-		sum += "; " + count(legacy, "legacy violation") + " listed"
-	}
-	return render(req, exit, ds, sum), nil
+	return sc.base
 }
 
 // VerifyRequest describes one verification of rule examples.
@@ -411,27 +292,6 @@ func distinct(base string, dirs []string) []string {
 		}
 	}
 	return out
-}
-
-// summary is the closing line of a verdict: finding counts and the scope that was covered.
-func summary(errs, warns, optOuts, files, lines int) string {
-	return fmt.Sprintf("june: %s, %s, %s; checked %s, %s",
-		count(errs, "error"), count(warns, "warning"), count(optOuts, "opt-out"),
-		count(files, "file"), count(lines, "changed line"))
-}
-
-func checkedDirs(n int) string {
-	if n == 1 {
-		return "1 directory"
-	}
-	return fmt.Sprintf("%d directories", n)
-}
-
-func count(n int, noun string) string {
-	if n == 1 {
-		return "1 " + noun
-	}
-	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // formatFor is the requested format, else the native one of the CI that ci says it runs in.
