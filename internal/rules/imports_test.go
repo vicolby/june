@@ -226,6 +226,28 @@ invalid:
 	}
 }
 
+func TestLoadAcceptsReportsInAnyOrderAcrossLineDigits(t *testing.T) {
+	service := `x = 1\nfrom .routes import a\n` + strings.Repeat(`x = 1\n`, 7) + `from .routes import b`
+	examples := `id: LAYER01
+valid:
+  - files: {app/orders/service.py: ""}
+invalid:
+  - files:
+      app/orders/routes.py: ""
+      app/orders/service.py: "` + service + `"
+    reports: [app/orders/service.py:2, app/orders/service.py:10]
+  - files:
+      app/orders/routes.py: ""
+      app/orders/service.py: "` + service + `"
+    reports: [app/orders/service.py:10, app/orders/service.py:2]
+`
+	files := layerFiles()
+	files["rule-tests/LAYER01-test.yml"] = examples
+	if rs, faults := loadDir(t, files); len(faults) != 0 || rs == nil {
+		t.Errorf("Load = %v, %+v, want the reports of lines 2 and 10 accepted in either order", rs, faults)
+	}
+}
+
 func TestLoadRuleVerifiesOnlyTheNamedImportsRule(t *testing.T) {
 	files := layerFiles()
 	files["LAYER02.yml"] = strings.NewReplacer("LAYER01", "LAYER02").Replace(layerRule)

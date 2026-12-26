@@ -264,18 +264,7 @@ func mergeMatches(a, b []rules.Match) []rules.Match {
 		return a
 	}
 	all := append(slices.Clone(a), b...)
-	sort.SliceStable(all, func(i, j int) bool {
-		x, y := all[i], all[j]
-		switch {
-		case x.File != y.File:
-			return x.File < y.File
-		case x.Line != y.Line:
-			return x.Line < y.Line
-		case x.Col != y.Col:
-			return x.Col < y.Col
-		}
-		return x.Rule < y.Rule
-	})
+	slices.SortStableFunc(all, rules.CompareMatches)
 	return all
 }
 

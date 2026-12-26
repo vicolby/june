@@ -48,7 +48,7 @@ type importsExamples struct {
 // importsExample is a repository in which every file is new and every line is touched.
 type importsExample struct {
 	files   map[string]string
-	reports []string // path:line, only for an invalid example; empty means any finding is enough
+	reports []Position // only for an invalid example; empty means any finding is enough
 }
 
 // names are the files of the example, sorted.
@@ -68,6 +68,27 @@ func (rs *RuleSet) HasImports() bool { return len(rs.imports) > 0 }
 type Position struct {
 	File string
 	Line int
+}
+
+func (p Position) String() string { return p.File + ":" + strconv.Itoa(p.Line) }
+
+// comparePositions orders positions by file, then line.
+func comparePositions(a, b Position) int {
+	if c := strings.Compare(a.File, b.File); c != 0 {
+		return c
+	}
+	return a.Line - b.Line
+}
+
+// CompareMatches is the order of matches: by file, line, column and rule.
+func CompareMatches(a, b Match) int {
+	if c := comparePositions(Position{a.File, a.Line}, Position{b.File, b.Line}); c != 0 {
+		return c
+	}
+	if a.Col != b.Col {
+		return a.Col - b.Col
+	}
+	return strings.Compare(a.Rule, b.Rule)
 }
 
 // Missed is an import statement that resolved to no file, though the file it names would exist under another directory
@@ -154,18 +175,7 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 	if len(out.Judged) > 0 {
 		out.EmptyRoots = resolver.EmptyRoots()
 	}
-	sort.SliceStable(out.Matches, func(a, b int) bool {
-		x, y := out.Matches[a], out.Matches[b]
-		switch {
-		case x.File != y.File:
-			return x.File < y.File
-		case x.Line != y.Line:
-			return x.Line < y.Line
-		case x.Col != y.Col:
-			return x.Col < y.Col
-		}
-		return x.Rule < y.Rule
-	})
+	slices.SortStableFunc(out.Matches, CompareMatches)
 	return out, nil
 }
 
@@ -394,10 +404,17 @@ func readImportsExample(id, list string, n int, node *yaml.Node) (importsExample
 				return ex, &imports.Error{Cause: where + " has a reports that is not a list of path:line", Fix: "write reports as a list such as [app/orders/service.py:1]"}
 			}
 			for _, r := range value.Content {
-				if m := reportRe.FindStringSubmatch(r.Value); r.Kind != yaml.ScalarNode || m == nil {
+				m := reportRe.FindStringSubmatch(r.Value)
+				line, bad := 0, r.Kind != yaml.ScalarNode || m == nil
+				if !bad {
+					var err error
+					line, err = strconv.Atoi(m[2])
+					bad = err != nil
+				}
+				if bad {
 					return ex, &imports.Error{Cause: fmt.Sprintf("%s has a reports entry %q that is not path:line", where, r.Value), Fix: "write each reports entry as a file path and a line number from 1, such as app/orders/service.py:1"}
 				}
-				ex.reports = append(ex.reports, r.Value)
+				ex.reports = append(ex.reports, Position{File: m[1], Line: line})
 			}
 		case key == "reports":
 			return ex, &imports.Error{Cause: fmt.Sprintf("%s has the key %q, which only an invalid example reads", where, key), Fix: "remove it, or move the example to invalid"}
@@ -457,16 +474,17 @@ func (rs *RuleSet) verifyImports(ctx context.Context, e entry) []Fault {
 			case list.name == "invalid" && len(found) == 0:
 				fail("invalid", i+1, ex, "is not reported by the rule")
 			case list.name == "invalid" && len(ex.reports) > 0:
-				got := make([]string, 0, len(found))
+				got := make([]Position, 0, len(found))
 				for _, f := range found {
-					got = append(got, f.at())
+					got = append(got, f.Position)
 				}
+				slices.SortFunc(got, comparePositions)
 				got = slices.Compact(got)
 				want := slices.Clone(ex.reports)
-				sort.Strings(want)
+				slices.SortFunc(want, comparePositions)
 				want = slices.Compact(want)
 				if !slices.Equal(got, want) {
-					fail("invalid", i+1, ex, fmt.Sprintf("is reported at %s, but its reports names %s", strings.Join(got, ", "), strings.Join(want, ", ")))
+					fail("invalid", i+1, ex, fmt.Sprintf("is reported at %s, but its reports names %s", joinPositions(got), joinPositions(want)))
 				}
 			}
 		}
@@ -476,13 +494,21 @@ func (rs *RuleSet) verifyImports(ctx context.Context, e entry) []Fault {
 
 // exampleFinding is a statement of an example that the rule reports.
 type exampleFinding struct {
-	file    string
-	line    int
+	Position
 	targets []string
 }
 
-func (f exampleFinding) at() string     { return f.file + ":" + strconv.Itoa(f.line) }
-func (f exampleFinding) detail() string { return f.at() + " imports " + strings.Join(f.targets, ", ") }
+func (f exampleFinding) detail() string {
+	return f.String() + " imports " + strings.Join(f.targets, ", ")
+}
+
+func joinPositions(ps []Position) string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = p.String()
+	}
+	return strings.Join(out, ", ")
+}
 
 // runExample stages the example, extracts its statements and judges them with the rule alone, in source order by file.
 func (rs *RuleSet) runExample(ctx context.Context, rule *imports.Rule, ex importsExample) ([]exampleFinding, error) {
@@ -506,7 +532,7 @@ func (rs *RuleSet) runExample(ctx context.Context, rule *imports.Rule, ex import
 	for _, name := range names {
 		for _, st := range statements[name] {
 			if bad := rule.Violations(st, resolver.Resolve(st)); len(bad) > 0 {
-				out = append(out, exampleFinding{file: name, line: st.Line, targets: bad})
+				out = append(out, exampleFinding{Position: Position{File: name, Line: st.Line}, targets: bad})
 			}
 		}
 	}

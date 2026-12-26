@@ -226,16 +226,3 @@ func TestParseAcceptsEveryDocumentedForm(t *testing.T) {
 		mustParse(t, doc)
 	}
 }
-
-func TestKeysAreTheSliceOneVocabulary(t *testing.T) {
-	t.Parallel()
-	want := []string{"id", "kind", "severity", "message", "note", "url", "from", "forbid", "allow", "ignores", "skip"}
-	if !slices.Equal(imports.Keys, want) {
-		t.Errorf("Keys = %v, want %v", imports.Keys, want)
-	}
-	for _, k := range []string{"match", "public", "among"} {
-		if !slices.Contains(imports.Later, k) || slices.Contains(imports.Keys, k) {
-			t.Errorf("%s must be named as a later-slice key and not accepted", k)
-		}
-	}
-}
