@@ -762,12 +762,15 @@ func TestImportsMarksAnEdgeThatAPathChangeCreatedAndReadsTheOtherFiles(t *testin
 	if want := []rules.Position{{File: "app/domain/a.py", Line: 1}, {File: "app/domain/b.py", Line: 2}}; !slices.Equal(res.Created, want) {
 		t.Errorf("Created = %v, want %v", res.Created, want)
 	}
-	if want := []rules.Position{{File: "app/domain/a.py", Line: 1}}; !slices.Equal(res.Judged, want) {
-		t.Errorf("Judged = %v, want only the statements of the files that were given", res.Judged)
+	if want := []rules.Position{{File: "app/domain/a.py", Line: 1}, {File: "app/domain/b.py", Line: 1}, {File: "app/domain/b.py", Line: 2}}; !slices.Equal(res.Judged, want) {
+		t.Errorf("Judged = %v, want every scanned statement for coverage: %v", res.Judged, want)
+	}
+	if want := []string{"app/domain/a.py", "app/domain/b.py"}; !slices.Equal(res.Expanded, want) {
+		t.Errorf("Expanded = %v, want %v", res.Expanded, want)
 	}
 }
 
-func TestImportsReportsNothingOfAnOtherFileButItsCreatedEdges(t *testing.T) {
+func TestImportsReportsNoFindingsForUnchangedEdgesOfOtherFiles(t *testing.T) {
 	rs := domainSet(t, "")
 	root := tree(t, map[string]string{
 		"app/domain/a.py": "x = 1\n",
@@ -778,7 +781,7 @@ func TestImportsReportsNothingOfAnOtherFileButItsCreatedEdges(t *testing.T) {
 		Paths: &rules.PathChange{Before: append(slices.Clone(pathChangeBefore), "app/infra/db.py"), Others: []string{"app/domain/b.py"}},
 	})
 	if err != nil || len(res.Matches) != 0 || len(res.Created) != 0 {
-		t.Errorf("Imports = %+v, %v, want nothing", res, err)
+		t.Errorf("Imports = %+v, %v, want no findings or created edges", res, err)
 	}
 }
 

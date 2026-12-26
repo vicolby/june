@@ -17,7 +17,7 @@ import (
 const blobsPerRead = 2000
 
 // judgeImports evaluates the imports rules over the changed files, and over the importers a path change retargeted. It
-// merges their matches into scanned, with the opt-outs of the importers that no scan read. root holds the changed files.
+// merges their matches into scanned, with the opt-outs and coverage of the importers that no scan read. root holds the changed files.
 // A refusal is a complete "<cause>. Fix: <instruction>" sentence.
 func judgeImports(ctx context.Context, env Env, rs *rules.RuleSet, proj project, skip *excluder, tree repoTree, sc scope, files []string, root string, post *postImage, scanned *rules.Scanned) (rules.ImportsScan, error) {
 	change, err := pathChange(ctx, env, proj, skip, tree, sc, files, post)
@@ -32,20 +32,15 @@ func judgeImports(ctx context.Context, env Env, rs *rules.RuleSet, proj project,
 		return rules.ImportsScan{}, importsFailure(err, "reading imports")
 	}
 	scanned.Matches = mergeMatches(scanned.Matches, imported.Matches)
-	// A created edge on an untouched line can be excused by an opt-out comment that is already there. The scan read only the
-	// changed files, so read the comments of the others. Nothing else of that scan counts.
-	var beyond []string
-	for _, m := range imported.Matches {
-		if m.Created && !slices.Contains(files, m.File) && !slices.Contains(beyond, m.File) {
-			beyond = append(beyond, m.File)
-		}
-	}
+	beyond := slices.DeleteFunc(slices.Clone(imported.Expanded), func(f string) bool { return slices.Contains(files, f) })
 	if len(beyond) > 0 {
 		more, err := rs.Scan(ctx, root, proj.prefix, beyond)
 		if err != nil {
-			return rules.ImportsScan{}, importsFailure(err, "reading opt-outs")
+			return rules.ImportsScan{}, importsFailure(err, "reading importers")
 		}
 		scanned.OptOuts = append(scanned.OptOuts, more.OptOuts...)
+		scanned.ParseErrors = append(scanned.ParseErrors, more.ParseErrors...)
+		scanned.Skipped = append(scanned.Skipped, more.Skipped...)
 	}
 	return imported, nil
 }

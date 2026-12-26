@@ -184,18 +184,23 @@ func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 	}
 }
 
-// parseNotices warns once per file whose touched line sits inside a syntax error: it was judged on whatever the parser recovered.
+// parseNotices warns once per file whose touched line sits inside a syntax error, or whose imports were checked for path-caused edges.
 func (v *verdict) parseNotices(j judgment) {
 	warned := map[string]bool{}
 	for _, pe := range j.scanned.ParseErrors {
 		line, ok := j.touched.firstIn(pe.File, pe.From, pe.To)
+		msg := "a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again"
+		if !ok && slices.Contains(j.imports.Expanded, pe.File) {
+			line, ok = pe.From, true
+			msg = "file contains a syntax error, so imports may have been missed. Fix: fix the syntax error and run june again"
+		}
 		if !ok || warned[pe.File] {
 			continue
 		}
 		warned[pe.File] = true
 		v.counts.warns++
 		v.diags = append(v.diags, diag.Diagnostic{File: pe.File, Line: line, Col: 1, Code: codeParse, Sev: diag.Warning, Kind: diag.Notice,
-			Msg: "a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again"})
+			Msg: msg})
 	}
 }
 
@@ -209,13 +214,16 @@ func (v *verdict) importNotices(j judgment) {
 		created[p] = true
 	}
 	counted := map[rules.Position]bool{}
-	for _, p := range slices.Concat(j.imports.Judged, j.imports.Created) {
+	for _, p := range j.imports.Judged {
 		if (created[p] || j.touched.has(p.File, p.Line)) && !counted[p] {
 			counted[p] = true
 			v.counts.importStatements++
 			if first == nil {
 				first = &p
 			}
+		}
+		if first == nil && slices.Contains(j.imports.Expanded, p.File) {
+			first = &p
 		}
 	}
 	if first == nil {
@@ -237,7 +245,7 @@ func (v *verdict) importNotices(j judgment) {
 	dirs := map[string]bool{}
 	n := 0
 	for _, m := range j.imports.Missed {
-		if !j.touched.has(m.File, m.Line) {
+		if !j.touched.has(m.File, m.Line) && !slices.Contains(j.imports.Expanded, m.File) {
 			continue
 		}
 		n++

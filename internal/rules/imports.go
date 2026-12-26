@@ -119,12 +119,13 @@ type PathChange struct {
 	// Before is the repository-root path of every file that existed before the change.
 	Before []string
 	// Others are files, relative to Root like Files, whose lines the change did not touch. Their statements are read
-	// to find created edges, and nothing else of theirs is reported, not even as legacy.
+	// to find created edges; only those edges and coverage notices are reported, never legacy findings.
 	Others []string
 }
 
 // ImportsScan is what the imports rules found in the files of a request.
 type ImportsScan struct {
+	Expanded []string
 	// Matches are the findings, one per statement and rule, in the order Scan reports matches. File is relative to Root.
 	Matches []Match
 	// Judged lists the first line of every import statement of the files that at least one rule judged.
@@ -169,6 +170,9 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 		return out, nil
 	}
 	all := slices.Concat(files, others)
+	if req.Paths != nil {
+		out.Expanded = all
+	}
 	statements, err := rs.extract(ctx, req.Root, req.At, all)
 	if err != nil {
 		return ImportsScan{}, err
@@ -217,9 +221,6 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 			at := Position{File: f, Line: st.Line}
 			if len(created) > 0 {
 				out.Created = append(out.Created, at)
-			}
-			if !checked {
-				continue
 			}
 			out.Judged = append(out.Judged, at)
 			if len(targets) == 0 {

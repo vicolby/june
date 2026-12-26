@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vicolby/june/internal/check"
+	"github.com/vicolby/june/internal/diag"
 )
 
 // Path-caused edges: an import rule judges every edge the change creates, even when the changed path rather than the line created it.
@@ -370,4 +371,113 @@ func TestAnOptOutCommentOnTheUntouchedLineSuppressesTheRetargetedEdge(t *testing
 	gitRemove(t, env, "app/orders/service.py")
 	commit(t, env)
 	expect(t, against(t, env, "main"), 0, "")
+}
+
+func TestPathImportScanReportsIncompleteTextCoverage(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"worktree", "staged", "refs", "supplied"} {
+		for _, tc := range []struct {
+			name, source, code string
+		}{
+			{"invalid UTF-8", "from app.orders import widgets\n# \xff\n", "june/encoding"},
+			{"syntax error with an import", "from app.orders import service\ndef broken(:\n    return (1,\n", "june/parse"},
+			{"syntax error without an import", "def broken(:\n    return (1,\n", "june/parse"},
+			{"syntax error with an opted-out created edge", "from app.orders import widgets  # june: ignore[FWD01] temporary boundary exception\ndef broken(:\n    return (1,\n", "june/parse"},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				env := small(t, widgetRule, map[string]string{"app/core/db.py": tc.source})
+				edit(t, env, "app/orders/widgets.py", "W = 1\n")
+				var res check.Result
+				switch mode {
+				case "staged":
+					git(t, env.Dir, "add", "app/orders/widgets.py")
+					edit(t, env, "app/core/db.py", "import os\n")
+					res = infer(t, hook(env, nil))
+				case "refs":
+					commit(t, env)
+					tip := revParse(t, env.Dir, "HEAD")
+					edit(t, env, "app/core/db.py", "import os\n")
+					res = infer(t, hook(env, map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": tip}))
+				case "supplied":
+					res = change(t, env, "app/orders/widgets.py:1\napp/orders/widgets.py:added\n")
+				default:
+					res = against(t, env, "main")
+				}
+				if res.Exit != 0 || len(res.Diags) != 1 {
+					t.Fatalf("Exit = %d, Out =\n%s\nwant exit 0 and one coverage notice", res.Exit, res.Out)
+				}
+				d := res.Diags[0]
+				if d.File != "app/core/db.py" || d.Code != tc.code || d.Kind != diag.Notice || d.Sev != diag.Warning {
+					t.Errorf("diagnostic = %+v, want %s warning notice for app/core/db.py", d, tc.code)
+				}
+				if tc.code == "june/encoding" {
+					wantSkippedSummary(t, res, 1)
+				}
+			})
+		}
+	}
+}
+
+func TestPathImportScanReportsMissingRootsWithoutCreatedEdges(t *testing.T) {
+	t.Parallel()
+	for _, config := range []string{"", "roots: [srcs]\n"} {
+		for _, importerState := range []string{"unchanged", "moved", "edited"} {
+			t.Run(config+"/"+importerState, func(t *testing.T) {
+				t.Parallel()
+				files := map[string]string{}
+				for name, source := range srcRules {
+					files[name] = source
+				}
+				files["src/app/domain/model.py"] = "from app.infra import db\n"
+				if config != "" {
+					files[".june/config.yml"] = config
+				}
+				env := repo(t, files)
+				importer := "src/app/domain/model.py"
+				if importerState == "moved" {
+					mv(t, env, importer, "src/app/domain/entity.py")
+					importer = "src/app/domain/entity.py"
+				} else {
+					gitRemove(t, env, "src/app/infra/db.py")
+					edit(t, env, "src/app/infra/db/__init__.py", "x = 1\n")
+					if importerState == "edited" {
+						edit(t, env, importer, "from app.infra import db\nx = 1\n")
+					}
+				}
+				commit(t, env)
+				res := against(t, env, "main")
+				want := importer + ":1:1: june/imports 1 import resolves to nothing, but would under src, which is not in roots. Fix: list src under roots in .june/config.yml, such as roots: [src]\n"
+				if config != "" {
+					want += importer + ":1:1: june/imports roots names srcs, which holds no file in the repository, so imports resolve to nothing under it. Fix: set roots in .june/config.yml to the directories your packages live under, such as roots: [src]\n"
+				}
+				expect(t, res, 0, want)
+				for _, d := range res.Diags {
+					if d.Kind != diag.Notice || d.Sev != diag.Warning {
+						t.Errorf("diagnostic = %+v, want a warning notice", d)
+					}
+				}
+				if strings.Contains(summaryOf(res), "imports:") {
+					t.Errorf("summary = %q, want no touched or created statement counted", summaryOf(res))
+				}
+			})
+		}
+	}
+}
+
+func TestPathImportScanReportsSyntaxErrorsAwayFromTouchedLines(t *testing.T) {
+	t.Parallel()
+	env := small(t, widgetRule, map[string]string{"app/core/db.py": "from app.orders import service\nbroken = )\nx = 1\n"})
+	edit(t, env, "app/core/db.py", "from app.orders import service\nbroken = )\nx = 2\n")
+	edit(t, env, "app/orders/widgets.py", "W = 1\n")
+	expect(t, change(t, env, "app/core/db.py:3\n"), 0, "")
+	res := change(t, env, "app/core/db.py:3\napp/orders/widgets.py:1\napp/orders/widgets.py:added\n")
+	expect(t, res, 0, "app/core/db.py:2:1: june/parse file contains a syntax error, so imports may have been missed. Fix: fix the syntax error and run june again\n")
+}
+
+func TestPathImportScanKeepsCoverageWithinItsScope(t *testing.T) {
+	t.Parallel()
+	env := small(t, widgetRule, map[string]string{"app/core/db.py": "from app.orders import widgets\n# \xff\n"})
+	edit(t, env, "app/orders/widgets.py", "W = 1\n")
+	expect(t, againstExcluding(t, env, "main", "app/core/db.py"), 0, "")
 }
