@@ -103,17 +103,17 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		return settle(ctx, req, err)
 	}
 
-	touched, sc, err := findTouched(ctx, env, ci, req, proj, skip, rs.HasStructure())
-	if sc.scanDir != "" {
-		defer func() { _ = os.RemoveAll(sc.scanDir) }()
-	}
+	// A staged or ref run scans the post-image of its diff, which post holds until Change returns.
+	post := &postImage{}
+	defer func() { _ = post.Close() }()
+	touched, sc, err := findTouched(ctx, env, ci, req, proj, gitOptions{skip: skip, ignoreSpace: req.IgnoreSpace, snapshot: rs.HasStructure()}, post)
 	if err != nil {
 		return settle(ctx, req, err)
 	}
 
 	root := env.Dir
-	if sc.scanDir != "" {
-		root = sc.scanDir
+	if dir := post.Dir(); dir != "" {
+		root = dir
 	}
 	changedPython := touched.pythonFiles()
 	files, excluded := skip.filter(changedPython)
@@ -450,13 +450,13 @@ func formatFor(ci ciContext, req Request) diag.Format {
 
 // findTouched picks the touched-line adapter: the supplied list, else git against Base or an inferred base.
 // The scope is zero for a supplied list. The touched set is never "every line": what cannot be known is refused.
-func findTouched(ctx context.Context, env Env, ci ciContext, req Request, proj project, skip *excluder, snapshot bool) (touchedSet, scope, error) {
+func findTouched(ctx context.Context, env Env, ci ciContext, req Request, proj project, opts gitOptions, post *postImage) (touchedSet, scope, error) {
 	if req.Changed == nil {
 		choice, err := resolveBase(ctx, env, ci, req, proj.cfg)
 		if err != nil {
 			return nil, scope{}, err
 		}
-		return gitTouched(ctx, env, proj, choice, req.IgnoreSpace, skip, snapshot)
+		return gitTouched(ctx, env, proj, choice, opts, post)
 	}
 	if req.IgnoreSpace {
 		return nil, scope{}, refusef("--ignore-whitespace has no effect on --changed-lines, which already names the touched lines. Fix: drop --ignore-whitespace, or drop --changed-lines to let june read git")
@@ -466,7 +466,7 @@ func findTouched(ctx context.Context, env Env, ci ciContext, req Request, proj p
 	var readErr error
 	read := make(chan struct{})
 	go func() {
-		touched, paths, readErr = readTouched(proj, req.Changed, skip)
+		touched, paths, readErr = readTouched(proj, req.Changed, opts.skip)
 		close(read)
 	}()
 	select {
