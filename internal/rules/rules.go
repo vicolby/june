@@ -214,6 +214,9 @@ type Match struct {
 	Note, URL string
 	// Authored is the part of Msg that people wrote, which a fingerprint hashes. It is empty when that is all of Msg.
 	Authored string
+	// Created is true for an imports match with an edge that the change created by adding, renaming or deleting a .py path.
+	// It counts although its line is untouched.
+	Created bool
 }
 
 // Scanned is what a scan of files found.

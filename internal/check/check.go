@@ -151,17 +151,9 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	}
 	var imported rules.ImportsScan
 	if rs.HasImports() {
-		imported, err = rs.Imports(ctx, rules.ImportsRequest{Root: root, At: proj.prefix, Files: files, Tree: tree.files, Roots: proj.importRoots()})
-		if err != nil {
-			var unreadable *rules.ReadError
-			if errors.As(err, &unreadable) {
-				err = refusef("changed file %s cannot be read. Fix: check its permissions", unreadable.File)
-			} else {
-				err = refusef("ast-grep failed while reading imports (%v). Fix: run ast-grep scan on the changed files to see why", err)
-			}
+		if imported, err = judgeImports(ctx, env, rs, proj, skip, tree, sc, files, root, post, &scanned); err != nil {
 			return out.settle(ctx, err)
 		}
-		scanned.Matches = mergeMatches(scanned.Matches, imported.Matches)
 	}
 
 	v := adjudicate(judgment{

@@ -55,7 +55,7 @@ type counts struct {
 	notRegular, notPresent int
 	// structureDirs counts the directories the structure rules checked.
 	structureDirs int
-	// importStatements counts the import statements on touched lines that the imports rules judged.
+	// importStatements counts the import statements that the imports rules judged on touched lines, and those with an edge the change created by a path.
 	importStatements int
 	// excluded counts the files the exclude list kept out.
 	excluded int
@@ -92,7 +92,7 @@ func adjudicate(j judgment) verdict {
 	v.parseNotices(j)
 	v.importNotices(j)
 	v.coverage(j, unreadable)
-	if j.pullRequest && v.counts.lines == 0 {
+	if j.pullRequest && v.counts.lines == 0 && v.counts.importStatements == 0 {
 		v.emptyPullRequest = true
 		v.counts.warns++
 		v.diags = append(v.diags, diag.Diagnostic{Kind: diag.Notice, Sev: diag.Warning,
@@ -155,18 +155,21 @@ func (v *verdict) optOuts(j judgment) (optedOut, legacyOptedOut map[site]bool) {
 	return optedOut, legacyOptedOut
 }
 
-// matches turns each rule match into a finding on a touched line, a legacy listing on an untouched one, or nothing when an opt-out covers it.
+// matches turns each rule match into a finding on a touched line or when the change created its edge by a path, a legacy
+// listing on an untouched one, or nothing when an opt-out covers it.
 func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 	for _, m := range j.scanned.Matches {
 		s := site{m.File, m.Line, m.Rule}
-		if !j.touched.has(m.File, m.Line) {
+		untouched := !j.touched.has(m.File, m.Line)
+		if untouched && !m.Created {
 			if j.legacy && !legacyOptedOut[s] {
 				v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg, Authored: m.Msg})
 				v.counts.legacy++
 			}
 			continue
 		}
-		if optedOut[s] {
+		// An edge the change created by a path counts on its untouched line, where only an opt-out that is already there excuses it.
+		if optedOut[s] || untouched && legacyOptedOut[s] {
 			continue
 		}
 		sev := diag.Warning
@@ -201,8 +204,14 @@ func (v *verdict) parseNotices(j judgment) {
 // and never change the exit, since an edge june cannot see only costs a finding. Each is placed on the first statement it concerns.
 func (v *verdict) importNotices(j judgment) {
 	var first *rules.Position
-	for _, p := range j.imports.Judged {
-		if j.touched.has(p.File, p.Line) {
+	created := map[rules.Position]bool{}
+	for _, p := range j.imports.Created {
+		created[p] = true
+	}
+	counted := map[rules.Position]bool{}
+	for _, p := range slices.Concat(j.imports.Judged, j.imports.Created) {
+		if (created[p] || j.touched.has(p.File, p.Line)) && !counted[p] {
+			counted[p] = true
 			v.counts.importStatements++
 			if first == nil {
 				first = &p
@@ -300,7 +309,7 @@ func summaryFor(c counts) string {
 	if c.importStatements > 0 {
 		sum += "; imports: " + count(c.importStatements, "statement") + " checked"
 	}
-	if c.structureDirs == 0 && c.scanned == 0 && c.excluded == 0 {
+	if c.structureDirs == 0 && c.scanned == 0 && c.excluded == 0 && c.importStatements == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
 	}
 	if c.base != "" {

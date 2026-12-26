@@ -244,13 +244,13 @@ func TestTheFingerprintOfABoundaryFindingNamesTheTargetAndNeverTheLine(t *testin
 	}
 }
 
-func TestAMovedFileKeepsItsBoundaryImportsQuiet(t *testing.T) {
+func TestAMovedFileIsJudgedAsAnImporterOfItsNewModule(t *testing.T) {
 	t.Parallel()
-	// The known gap of this slice, as for edge rules: a rename touches no line.
+	// A rename touches no line, yet the file now sits in app/payments and reaches into app/orders.
 	env := bounded(t, map[string]string{"app/core/helpers.py": "from app.orders.models import x\n"})
 	git(t, env.Dir, "mv", "app/core/helpers.py", "app/payments/helpers.py")
 	commit(t, env)
-	expect(t, against(t, env, "main"), 0, "")
+	expect(t, against(t, env, "main"), 1, "app/payments/helpers.py:1:1: API01 imports app/orders/models.py, outside the public API of app/orders/ (__init__.py, service.py). "+apiMsg+"\n  note: Modules talk through their public API.\n")
 }
 
 func TestVerifyChecksBoundaryExamples(t *testing.T) {

@@ -730,3 +730,75 @@ func TestImportsBoundaryAndEdgeRulesRunTogether(t *testing.T) {
 		t.Errorf("Imports = %+v, %v, want a LAYER01 finding on line 1 and an API01 finding on line 2", res.Matches, err)
 	}
 }
+
+// pathChangeAfter is the tree after a change that added app/infra/db.py: a domain file that imports "from app.infra import db"
+// resolved to app/infra/__init__.py before, and resolves to app/infra/db.py now.
+var (
+	pathChangeAfter  = []string{"app/infra/__init__.py", "app/infra/db.py", "app/domain/a.py", "app/domain/b.py", "app/domain/__init__.py"}
+	pathChangeBefore = []string{"app/infra/__init__.py", "app/domain/a.py", "app/domain/b.py", "app/domain/__init__.py"}
+)
+
+func TestImportsMarksAnEdgeThatAPathChangeCreatedAndReadsTheOtherFiles(t *testing.T) {
+	rs := domainSet(t, "")
+	root := tree(t, map[string]string{
+		"app/domain/a.py": "from app.infra import db\n",
+		"app/domain/b.py": "import os\nfrom app.infra import db\n",
+	})
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{
+		Root: root, Files: []string{"app/domain/a.py"}, Tree: pathChangeAfter,
+		Paths: &rules.PathChange{Before: pathChangeBefore, Others: []string{"app/domain/b.py"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range res.Matches {
+		got = append(got, m.File+":"+strconv.Itoa(m.Line)+" created="+strconv.FormatBool(m.Created))
+	}
+	want := []string{"app/domain/a.py:1 created=true", "app/domain/b.py:2 created=true"}
+	if !slices.Equal(got, want) {
+		t.Errorf("matches = %v, want %v", got, want)
+	}
+	if want := []rules.Position{{File: "app/domain/a.py", Line: 1}, {File: "app/domain/b.py", Line: 2}}; !slices.Equal(res.Created, want) {
+		t.Errorf("Created = %v, want %v", res.Created, want)
+	}
+	if want := []rules.Position{{File: "app/domain/a.py", Line: 1}}; !slices.Equal(res.Judged, want) {
+		t.Errorf("Judged = %v, want only the statements of the files that were given", res.Judged)
+	}
+}
+
+func TestImportsReportsNothingOfAnOtherFileButItsCreatedEdges(t *testing.T) {
+	rs := domainSet(t, "")
+	root := tree(t, map[string]string{
+		"app/domain/a.py": "x = 1\n",
+		"app/domain/b.py": "import app.infra.db\n", // the same edge before and after: an old violation
+	})
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{
+		Root: root, Files: []string{"app/domain/a.py"}, Tree: pathChangeAfter,
+		Paths: &rules.PathChange{Before: append(slices.Clone(pathChangeBefore), "app/infra/db.py"), Others: []string{"app/domain/b.py"}},
+	})
+	if err != nil || len(res.Matches) != 0 || len(res.Created) != 0 {
+		t.Errorf("Imports = %+v, %v, want nothing", res, err)
+	}
+}
+
+func TestImportsMarksEveryEdgeOfANewPathAsCreated(t *testing.T) {
+	rs := domainSet(t, "")
+	root := tree(t, map[string]string{"app/domain/b.py": "import app.infra.db\n"})
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{
+		Root: root, Tree: pathChangeAfter,
+		Paths: &rules.PathChange{Before: []string{"app/infra/__init__.py", "app/infra/db.py", "app/legacy/b.py"}, Others: []string{"app/domain/b.py"}},
+	})
+	if err != nil || len(res.Matches) != 1 || !res.Matches[0].Created {
+		t.Errorf("Imports = %+v, %v, want one created match, the old violation under the old path included", res, err)
+	}
+}
+
+func TestImportsWithoutAPathChangeMarksNothingCreated(t *testing.T) {
+	rs := domainSet(t, "")
+	root := tree(t, map[string]string{"app/domain/a.py": "from app.infra import db\n", "app/domain/b.py": "import app.infra.db\n"})
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{Root: root, Files: []string{"app/domain/a.py"}, Tree: pathChangeAfter})
+	if err != nil || len(res.Matches) != 1 || res.Matches[0].Created || len(res.Created) != 0 {
+		t.Errorf("Imports = %+v, %v, want one match that is not created", res, err)
+	}
+}
