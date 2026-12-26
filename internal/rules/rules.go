@@ -158,7 +158,7 @@ type StructureFinding struct {
 	Path     string
 	Rule     string
 	Severity string
-	// Msg is what is wrong, in june's words, then the rule's own message.
+	// Msg is what is wrong, in june's words, then the rule's own message. When Unknown, it is only why june cannot tell.
 	Msg string
 	// Authored is the part of Msg that people wrote: the rule's message and the entry it is about.
 	Authored string
@@ -166,6 +166,8 @@ type StructureFinding struct {
 	Note, URL string
 	// Legacy is true when the change did not cause the violation.
 	Legacy bool
+	// Unknown is true when the files cannot show whether this is a violation: a directory that cannot be listed hides it.
+	Unknown bool
 }
 
 // Structure judges every structure rule over the files that exist after a change, given the paths the change added and
@@ -178,9 +180,13 @@ func (rs *RuleSet) Structure(files, added, deleted []string, inScope func(string
 		found, n := r.rule.Check(tree, changes)
 		checked += n
 		for _, f := range found {
+			msg := f.Detail() + ". " + r.message
+			if f.Unknown {
+				msg = f.Detail()
+			}
 			findings = append(findings, StructureFinding{
-				Path: f.Path, Rule: r.id, Severity: r.severity, Msg: f.Detail() + ". " + r.message,
-				Authored: r.message + "\x00" + f.Entry(), Note: r.meta.note, URL: r.meta.url, Legacy: f.Legacy,
+				Path: f.Path, Rule: r.id, Severity: r.severity, Msg: msg,
+				Authored: r.message + "\x00" + f.Entry(), Note: r.meta.note, URL: r.meta.url, Legacy: f.Legacy, Unknown: f.Unknown,
 			})
 		}
 	}

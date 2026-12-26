@@ -36,6 +36,9 @@ func show(fs []structure.Finding) string {
 		if f.Legacy {
 			l += " (legacy)"
 		}
+		if f.Unknown {
+			l += " (unknown)"
+		}
 		lines = append(lines, l)
 	}
 	return strings.Join(lines, "\n")
@@ -377,5 +380,32 @@ func TestKnownDirectoryMembershipSurvivesWithoutDescendants(t *testing.T) {
 	fs, checked := r.Check(structure.NewTree(files), changes)
 	if got := show(fs); checked != 1 || got != "app/helpers: unexpected app/helpers/ (legacy)" {
 		t.Errorf("checked = %d, findings = %q, want the existing directory kept as legacy", checked, got)
+	}
+}
+
+func TestUnlistableDirectoriesLeaveUnknownWhatTheyHide(t *testing.T) {
+	inScope := func(p string) bool {
+		return p != "app/config" && !strings.HasPrefix(p, "app/config/") && !strings.HasPrefix(p, "app/helpers/generated")
+	}
+	r := parse(t, "match: app/\nrequire: [config/settings.yml, service.py]")
+	fs, _ := r.Check(structure.NewTree([]string{"app/main.py", "app/config/", "app/new.txt"}), structure.Changes{Added: []string{"app/new.txt"}, InScope: inScope})
+	if got, want := show(fs), "app: missing app/config/settings.yml (unknown)\napp: missing app/service.py"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+	files := []string{"app/main.py", "app/helpers/generated/", "app/helpers/manual.py"}
+	added := []string{"app/helpers/generated/data.txt", "app/helpers/manual.py"}
+	r = parse(t, "match: app/\nrequire: [main.py]\nextra: error")
+	for _, tc := range []struct {
+		name    string
+		deleted []string
+		want    string
+	}{
+		{"hidden", nil, "app/helpers/manual.py: unexpected app/helpers/ (unknown)"},
+		{"known old entry", []string{"app/helpers/old.py"}, "app/helpers: unexpected app/helpers/ (legacy)"},
+	} {
+		fs, _ := r.Check(structure.NewTree(files), structure.Changes{Added: added, Deleted: tc.deleted, InScope: inScope})
+		if got := show(fs); got != tc.want {
+			t.Errorf("%s: findings = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

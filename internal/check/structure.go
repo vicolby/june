@@ -54,10 +54,14 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 			File: skip.fromRoot(f.Path), Path: f.Path, Line: 1, Col: 1, Code: f.Rule, Sev: diag.Warning, Kind: diag.Finding,
 			Msg: f.Msg, Authored: f.Authored, Note: f.Note, URL: f.URL,
 		}
+		if f.Legacy && (!req.Legacy || !inScope(f.Path)) {
+			continue
+		}
+		if f.Unknown {
+			msg := "structure rule " + f.Rule + " " + f.Msg + ", because an excluded directory there cannot be read. Fix: make that directory readable so june can list it"
+			return structureVerdict{}, &msg, nil
+		}
 		if f.Legacy {
-			if !req.Legacy || !inScope(f.Path) {
-				continue
-			}
 			d.Kind, d.Note, d.URL = diag.Legacy, "", ""
 			v.legacy++
 		} else if f.Severity == "error" {

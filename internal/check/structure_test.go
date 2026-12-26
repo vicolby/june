@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -304,14 +305,54 @@ func TestStructureFindingsFlowThroughEveryFormat(t *testing.T) {
 
 func TestStructureFingerprintsSurviveRewordingJunesWords(t *testing.T) {
 	t.Parallel()
-	// The fingerprint hashes the path, the rule id and what a person wrote, so it is the same from any run of the same change.
+	// COMPATIBILITY.md: the fingerprint hashes the repository-root path, the rule id, the rule's message and the missing
+	// path, and not june's own words.
+	gitlab := func(data []byte) []string {
+		var report []struct{ Description, Fingerprint string }
+		if err := json.Unmarshal(data, &report); err != nil {
+			t.Fatal(err)
+		}
+		var prints []string
+		for _, e := range report {
+			prints = append(prints, e.Fingerprint)
+		}
+		return prints
+	}
+	run := func(env check.Env) ([]string, check.Result) {
+		res, err := check.Change(context.Background(), env, check.Request{Base: "main", Format: diag.GitLab})
+		if err != nil || res.Exit != 1 || len(res.Files) != 1 {
+			t.Fatalf("Change = %d, %v, %v", res.Exit, res.Files, err)
+		}
+		return gitlab(res.Files[0].Data), res
+	}
 	env := layout(t, nil)
 	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n")
 	commit(t, env)
-	a := against(t, env, "main")
-	b := against(t, env, "main")
-	if string(a.Out) != string(b.Out) {
-		t.Errorf("two runs differ:\n%s\n%s", a.Out, b.Out)
+	prints, res := run(env)
+	if len(prints) != 3 {
+		t.Fatalf("fingerprints = %v, want one for each of three missing paths", prints)
+	}
+	reworded := slices.Clone(res.Diags)
+	for i, d := range reworded {
+		if !strings.HasPrefix(d.Msg, "missing ") {
+			t.Fatalf("diagnostic %+v is not a missing-path finding", d)
+		}
+		reworded[i].Msg = "required but absent: " + strings.TrimPrefix(d.Msg, "missing ")
+	}
+	_, files := diag.Render(reworded, "", diag.GitLab)
+	if got := gitlab(files[0].Data); !slices.Equal(got, prints) {
+		t.Errorf("rewording june's words changed the fingerprints: %v, want %v", got, prints)
+	}
+	if prints[0] == prints[1] || prints[1] == prints[2] || prints[0] == prints[2] {
+		t.Errorf("fingerprints = %v, want each missing path to give its own", prints)
+	}
+	other := layout(t, map[string]string{".june/rules/LAYOUT01.yml": strings.Replace(layoutRules[".june/rules/LAYOUT01.yml"], moduleMsg, "Modules mirror the template. Fix: add the missing entry.", 1)})
+	write(t, filepath.Join(other.Dir, "app/billing/routes.py"), "x = 1\n")
+	commit(t, other)
+	for _, p := range func() []string { p, _ := run(other); return p }() {
+		if slices.Contains(prints, p) {
+			t.Errorf("fingerprint %s survived a change to the rule's message", p)
+		}
 	}
 }
 
@@ -1117,6 +1158,42 @@ func TestStructurePreservesUnreadableExcludedDirectoryMembership(t *testing.T) {
 			}
 			if rule == "extra" && (len(res.Diags) != 1 || res.Diags[0].Kind != diag.Legacy) {
 				t.Errorf("diagnostics = %+v, want the existing extra directory to stay legacy", res.Diags)
+			}
+		})
+	}
+}
+
+func TestStructureRefusesWhatAnUnreadableExcludedDirectoryHides(t *testing.T) {
+	for _, tc := range []struct{ name, body, valid, hidden, existing, list, want string }{
+		{
+			"require", "require: [config/settings.yml]\n", "[app/config/settings.yml]", "app/config", "app/config/settings.yml",
+			"app/new.txt:added\n", "structure rule ENTRY cannot tell whether app/config/settings.yml exists, because",
+		},
+		{
+			"extra", "require: [main.py]\nextra: error\n", "[app/main.py]", "app/helpers/generated", "app/helpers/generated/data.txt",
+			"app/helpers/generated/data.txt:added\napp/helpers/manual.py:added\n", "structure rule ENTRY cannot tell whether app/helpers/ existed before the change, because",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := tree(t, map[string]string{
+				"app/main.py": "x = 1\n", "app/new.txt": "new\n", tc.existing: "x = 1\n",
+				".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: restore entry'\nmatch: app/\n" + tc.body,
+				".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [" + tc.valid + "]\ninvalid: [[app/wrong.txt]]\n",
+			})
+			if tc.name == "extra" {
+				write(t, filepath.Join(env.Dir, "app/helpers/manual.py"), "x = 1\n")
+			}
+			hiddenPath := filepath.Join(env.Dir, tc.hidden)
+			if err := os.Chmod(hiddenPath, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(hiddenPath, 0o755) })
+			if _, err := os.ReadDir(hiddenPath); err == nil {
+				t.Skip("permissions do not prevent directory reads")
+			}
+			res, err := check.Change(context.Background(), env, check.Request{Changed: strings.NewReader(tc.list), Exclude: []string{tc.hidden}})
+			if err != nil || res.Exit != 2 || !strings.Contains(string(res.Out), tc.want) {
+				t.Errorf("Change = %d, %s, %v, want a refusal containing %q", res.Exit, res.Out, err, tc.want)
 			}
 		})
 	}

@@ -233,11 +233,19 @@ type Finding struct {
 	Unexpected string
 	// Legacy is true when the change did not cause the violation: the directory was not touched, or the entry was not added.
 	Legacy bool
+	// Unknown is true when the tree cannot tell whether this is a violation, because a directory whose entries cannot be
+	// listed hides whether the missing path exists, or whether the unexpected entry existed before the change.
+	Unknown bool
 }
 
 // Detail says what is wrong, in june's words: "missing app/orders/service.py" or "unexpected app/helpers.py".
 func (f Finding) Detail() string {
-	if f.Missing != "" {
+	switch {
+	case f.Unknown && f.Missing != "":
+		return "cannot tell whether " + f.Missing + " exists"
+	case f.Unknown:
+		return "cannot tell whether " + f.Unexpected + " existed before the change"
+	case f.Missing != "":
 		return "missing " + f.Missing
 	}
 	return "unexpected " + f.Unexpected
@@ -257,14 +265,15 @@ func cmpOr(a, b string) string {
 type Tree struct{ root *node }
 
 type node struct {
-	kids map[string]*node
-	file bool
-	dir  bool
+	kids   map[string]*node
+	file   bool
+	opaque bool // a directory whose entries cannot be listed
 }
 
-func (n *node) isDir() bool { return n.dir || len(n.kids) > 0 }
+func (n *node) isDir() bool { return n.opaque || len(n.kids) > 0 }
 
 // NewTree indexes slash-separated entry paths relative to the repository root.
+// A path with a trailing slash is a directory that exists but whose entries cannot be listed.
 func NewTree(files []string) *Tree {
 	t := &Tree{root: &node{}}
 	for _, f := range files {
@@ -282,7 +291,7 @@ func NewTree(files []string) *Tree {
 			n = k
 		}
 		if dir {
-			n.dir = true
+			n.opaque = true
 		} else {
 			n.file = true
 		}
@@ -290,14 +299,16 @@ func NewTree(files []string) *Tree {
 	return t
 }
 
-func (t *Tree) find(p string) *node {
-	n := t.root
+// find is the node at p. When there is none, hidden is true if a directory above p cannot be listed, so p may exist.
+func (t *Tree) find(p string) (n *node, hidden bool) {
+	n = t.root
 	for _, s := range strings.Split(p, "/") {
+		hidden = hidden || n.opaque
 		if n = n.kids[s]; n == nil {
-			return nil
+			return nil, hidden
 		}
 	}
-	return n
+	return n, false
 }
 
 func (n *node) names() []string {
@@ -347,14 +358,16 @@ func join(dir, name string) string {
 }
 
 // changed indexes Changes: every changed path and the directories above it are touched, and the first added path
-// at or under a path is what an extra entry is reported on.
+// at or under a path is what an extra entry is reported on. unknown holds the paths that may have existed before the change,
+// because a directory that cannot be listed hides whether its old entries remain.
 type changed struct {
 	touched    map[string]bool
 	firstAdded map[string]string
+	unknown    map[string]bool
 }
 
 func index(t *Tree, c Changes) changed {
-	ch := changed{touched: map[string]bool{}, firstAdded: map[string]string{}}
+	ch := changed{touched: map[string]bool{}, firstAdded: map[string]string{}, unknown: map[string]bool{}}
 	// walk visits p and every directory above it.
 	walk := func(p string, visit func(string)) {
 		for {
@@ -366,11 +379,14 @@ func index(t *Tree, c Changes) changed {
 			p = p[:i]
 		}
 	}
-	addedPaths := map[string]bool{}
+	addedPaths, addedBelow := map[string]bool{}, map[string]bool{}
 	added := slices.Clone(c.Added)
 	sort.Strings(added)
 	for _, p := range added {
 		addedPaths[p] = true
+		for q := path.Dir(p); q != "."; q = path.Dir(q) {
+			addedBelow[q] = true
+		}
 		if c.InScope != nil && !c.InScope(p) {
 			continue
 		}
@@ -387,13 +403,16 @@ func index(t *Tree, c Changes) changed {
 		}
 	}
 	before := slices.Clone(c.Deleted)
+	var doubt []string
 	var retain func(*node, string)
 	retain = func(n *node, p string) {
 		if !addedPaths[p] {
 			if n.file {
 				before = append(before, p)
 			}
-			if n.dir {
+			if n.opaque && addedBelow[p] {
+				doubt = append(doubt, p+"/")
+			} else if n.opaque {
 				before = append(before, p+"/")
 			}
 		}
@@ -402,11 +421,14 @@ func index(t *Tree, c Changes) changed {
 		}
 	}
 	retain(t.root, "")
-	old := NewTree(before)
+	old, unsure := NewTree(before), NewTree(doubt)
 	for p := range ch.firstAdded {
-		prev, now := old.find(p), t.find(p)
+		prev, hidden := old.find(p)
+		now, _ := t.find(p)
 		if prev != nil && now != nil && prev.isDir() == now.isDir() {
 			delete(ch.firstAdded, p)
+		} else if maybe, _ := unsure.find(p); prev == nil && (hidden || maybe != nil) {
+			ch.unknown[p] = true
 		}
 	}
 	return ch
@@ -431,7 +453,7 @@ func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 			if rel, ok := strings.CutPrefix(abs, dir+"/"); ok {
 				inside[strings.SplitN(rel, "/", 2)[0]] = true
 			}
-			k := t.find(abs)
+			k, hidden := t.find(abs)
 			if req.dir && k != nil && k.isDir() || !req.dir && k != nil && k.file {
 				continue
 			}
@@ -439,7 +461,7 @@ func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 			if req.dir {
 				entry += "/"
 			}
-			findings = append(findings, Finding{Path: dir, Missing: entry, Legacy: !touched})
+			findings = append(findings, Finding{Path: dir, Missing: entry, Legacy: !touched, Unknown: hidden})
 		}
 		if !r.extra {
 			return
@@ -456,7 +478,7 @@ func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 			}
 			f := Finding{Path: p, Unexpected: entry, Legacy: true}
 			if first := ch.firstAdded[p]; first != "" {
-				f.Path, f.Legacy = first, false
+				f.Path, f.Legacy, f.Unknown = first, false, ch.unknown[p]
 			}
 			findings = append(findings, f)
 		}
