@@ -7,13 +7,12 @@
 
 ## Motivation
 
-Guidelines written as prose get skimmed, argued over and forgotten. june turns the guideline rules a tool can decide into CI failures that an AI agent fixes like a ruff or mypy error. Only touched lines fail, so old code needs no cleanup, and the verdict is the same locally and in CI.
+Guidelines written as prose get skimmed, argued over and forgotten. june turns the guideline rules a tool can decide into CI failures that an AI agent fixes like a ruff or mypy error. The verdict is the same locally and in CI.
 
 ## Features
 
-- **Code rules.** [ast-grep](https://ast-grep.github.io) patterns on the code, judged on the lines a change touches.
+- **Code rules.** [ast-grep](https://ast-grep.github.io) patterns judged only on the lines a change touches: no cleanup of untouched code, no baseline file.
 - **Structure rules.** Required, allowed and unexpected files and folders, judged when a change adds, renames or deletes a path under them.
-- **Only touched lines fail.** Old violations never fail a build: no cleanup, no baseline file.
 - **Your own rules.** Your team's guidelines as YAML rule files.
 - **Rules are verified.** A rule whose passing and failing examples misbehave is refused.
 - **Same verdict everywhere.** No network, no model: the same input gives the same result locally, in GitHub Actions and in GitLab CI.
@@ -23,7 +22,7 @@ Guidelines written as prose get skimmed, argued over and forgotten. june turns t
 
 ## Rules
 
-A rule is a YAML file plus examples that june verifies before it judges any code.
+A rule is a YAML file plus examples that june verifies before it checks a change.
 
 ```yaml
 # .june/rules/NOPRINT.yml

@@ -13,7 +13,7 @@ A rule about which files and folders exist is the one cross-file exception: ast-
 
 ## Existing code never excuses a new violation
 Agents imitate the code in front of them, so legacy violations teach new ones.
-june fails exactly the lines a change adds or edits, never the enclosing function or file, and no ast-grep rule widens that scope.
+For code rules, june fails exactly the lines a change adds or edits, never the enclosing function or file, and no ast-grep rule widens that scope.
 A structure rule has no lines: it judges a directory only when the change adds, renames or deletes a path under it, so an old violation in a directory the change left alone never fails.
 An old violation on an untouched line never fails a build.
 A touched line that violates a rule always fails, however many neighbors do the same.
@@ -37,7 +37,7 @@ The same input gives the same verdict on every run, with no network and no model
 ## Rules are written once by a model and verified by examples
 An LLM drafts a rule from guideline prose at authoring time, and the check never calls a model.
 Every rule ships with passing and failing examples, and june refuses a rule whose examples do not behave.
-Rules are ast-grep rules, and june owns them directly, never as configuration for another linter.
+june owns rules directly, never as configuration for another linter; see the [rule authoring guide](docs/writing-rules.md).
 
 ## Scope
 june is not a linter engine, not a replacement for ruff or mypy, and not a rule marketplace.

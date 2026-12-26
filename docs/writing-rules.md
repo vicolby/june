@@ -1,6 +1,6 @@
 # Writing rules
 
-june runs [ast-grep](https://ast-grep.github.io) rules. Each rule is a YAML file plus examples that june verifies before it judges any code. This page is the authoring loop; the contract for what a verdict means is in the [reference](reference.md#rules).
+This page is the authoring loop for the [rule types introduced in the README](../README.md#features); the contract for what a verdict means is in the [reference](reference.md#rules).
 
 ## Scaffold
 
