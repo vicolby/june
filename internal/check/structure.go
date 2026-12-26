@@ -30,18 +30,16 @@ type structureVerdict struct {
 
 // judgeStructure evaluates the structure rules over the files that exist after the change and the paths it added or deleted.
 // Only changes below the working directory and outside the excluded paths count, as for every other rule.
-// The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc scope, skip *excluder, rs *rules.RuleSet) (structureVerdict, *string, error) {
+// A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc scope, skip *excluder, rs *rules.RuleSet) (structureVerdict, error) {
 	var v structureVerdict
 	files, paths := sc.files, sc.paths
 	var unlisted []string
-	var bad *string
-	var err error
 	if files == nil {
-		files, unlisted, bad, err = worktreeFiles(ctx, env, proj, skip, &paths)
-	}
-	if bad != nil || err != nil {
-		return v, bad, err
+		var err error
+		if files, unlisted, err = worktreeFiles(ctx, env, proj, skip, &paths); err != nil {
+			return v, err
+		}
 	}
 	// A path is in scope when it is below the working directory and no exclude or narrowing keeps it out.
 	inScope := func(p string) bool {
@@ -59,8 +57,7 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 			continue
 		}
 		if f.Unknown {
-			msg := "structure rule " + f.Rule + " " + f.Msg + ", because an excluded directory there cannot be read. Fix: make that directory readable so june can list it"
-			return structureVerdict{}, &msg, nil
+			return structureVerdict{}, refusef("structure rule %s %s, because an excluded directory there cannot be read. Fix: make that directory readable so june can list it", f.Rule, f.Msg)
 		}
 		if f.Legacy {
 			d.Kind, d.Note, d.URL = diag.Legacy, "", ""
@@ -73,23 +70,21 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 		}
 		v.diags = append(v.diags, d)
 	}
-	return v, nil, nil
+	return v, nil
+}
+
+// pathsFailure is the refusal for a git command that could not list the paths of the change.
+func pathsFailure(command string, err error) error {
+	return refusef("git could not list the paths of the change (%s). Fix: run %s to see why", gitCause(err), command)
 }
 
 // gitStructure reads the files that exist after the change a git run judged, and the paths it added and deleted.
 // The files are the merge base's tree with those paths applied, so they agree with the change by construction:
 // a local run sees the worktree and untracked files, a staged run the index, a ref run the to-ref.
-func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, paths pathChanges, bad *string, err error) {
-	refuse := func(cause string, err error) ([]string, pathChanges, *string, error) {
-		if ctx.Err() != nil {
-			return nil, pathChanges{}, nil, ctx.Err()
-		}
-		msg := "git could not list the paths of the change (" + gitCause(err) + "). Fix: run " + cause + " to see why"
-		return nil, pathChanges{}, &msg, nil
-	}
+func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, paths pathChanges, err error) {
 	listing, err := git(ctx, env, "", "ls-tree", "-r", "--full-tree", "-z", r.mergeBase)
 	if err != nil {
-		return refuse("git ls-tree "+r.mergeBase, err)
+		return nil, pathChanges{}, pathsFailure("git ls-tree "+r.mergeBase, err)
 	}
 	inBase := map[string]bool{}
 	for _, record := range splitNUL(listing) {
@@ -110,7 +105,7 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	}
 	diff, err := git(ctx, env, "", append(args, "--")...)
 	if err != nil {
-		return refuse("git diff "+r.mergeBase, err)
+		return nil, pathChanges{}, pathsFailure("git diff "+r.mergeBase, err)
 	}
 	var gone, came []string
 	for records := splitNUL(diff); len(records) >= 2; records = records[2:] {
@@ -129,7 +124,7 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	if !r.staged && r.toRef == "" {
 		untracked, err := git(ctx, env, "", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", "--", ":/")
 		if err != nil {
-			return refuse("git ls-files --others", err)
+			return nil, pathChanges{}, pathsFailure("git ls-files --others", err)
 		}
 		proven = splitNUL(untracked)
 		came = append(came, proven...)
@@ -160,17 +155,16 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 			paths.deleted = append(paths.deleted, p)
 		}
 	}
-	return files, paths, nil, nil
+	return files, paths, nil
 }
 
 // worktreeFiles lists the files of the project as they are now: tracked and untracked ones that git does not ignore
 // inside a repository, every file outside one. Outside one, unlisted are the excluded directories that cannot be read.
-func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, paths *pathChanges) (files, unlisted []string, bad *string, err error) {
-	refuse := func(msg string) ([]string, []string, *string, error) { return nil, nil, &msg, nil }
+func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, paths *pathChanges) (files, unlisted []string, err error) {
 	if !proj.git {
 		root, err := filepath.EvalSymlinks(proj.dir)
 		if err != nil {
-			return refuse("the project tree cannot be listed (" + err.Error() + "). Fix: check its permissions")
+			return nil, nil, refusef("the project tree cannot be listed (%v). Fix: check its permissions", err)
 		}
 		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			rel, relErr := filepath.Rel(root, p)
@@ -193,19 +187,13 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 			return nil
 		})
 		if err != nil {
-			return refuse("the project tree cannot be listed (" + err.Error() + "). Fix: check its permissions")
+			return nil, nil, refusef("the project tree cannot be listed (%v). Fix: check its permissions", err)
 		}
-		return files, unlisted, nil, nil
-	}
-	fail := func(err error) ([]string, []string, *string, error) {
-		if ctx.Err() != nil {
-			return nil, nil, nil, ctx.Err()
-		}
-		return refuse("git could not list the files of the tree (" + gitCause(err) + "). Fix: run git ls-files to see why")
+		return files, unlisted, nil
 	}
 	listed, err := git(ctx, env, "", "ls-files", "-t", "-s", "-z", "--cached", "--others", "--exclude-standard", "--full-name", "--", ":/")
 	if err != nil {
-		return fail(err)
+		return nil, nil, treeFailure(err)
 	}
 	gone := map[string]bool{}
 	for _, p := range paths.deleted {
@@ -240,7 +228,7 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 			continue
 		}
 		if err != nil {
-			return fail(err)
+			return nil, nil, treeFailure(err)
 		}
 		if info.IsDir() == strings.HasSuffix(p, "/") {
 			files = append(files, p)
@@ -249,7 +237,12 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 	}
 	files, removed := reconcileEntries(files, proven)
 	paths.deleted = sortUnique(append(paths.deleted, removed...))
-	return sortUnique(files), nil, nil, nil
+	return sortUnique(files), nil, nil
+}
+
+// treeFailure is the refusal for a git listing of the files of the tree that failed.
+func treeFailure(err error) error {
+	return refusef("git could not list the files of the tree (%s). Fix: run git ls-files to see why", gitCause(err))
 }
 
 // gitEntry spells a path git lists with its mode as a structure entry: a gitlink, a nested repository, is a directory.

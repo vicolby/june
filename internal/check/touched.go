@@ -70,12 +70,8 @@ const listFix = "write one path:7 or path:7-12 per line, with paths relative to 
 
 // readTouched parses the supplied list, whose paths are relative to the project root.
 // Lines outside the working directory are left out, as a git change outside it is, but every Python path must still name a file unless excluded or left out by narrowing.
-// The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, pathChanges, *string) {
-	fail := func(format string, a ...any) (touchedSet, pathChanges, *string) {
-		msg := fmt.Sprintf(format, a...)
-		return nil, pathChanges{}, &msg
-	}
+// A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, pathChanges, error) {
 	set := touchedSet{}
 	var paths pathChanges
 	var named []string
@@ -95,7 +91,7 @@ func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, pathCha
 		}
 		file, sp, err := parseEntry(line)
 		if err != nil {
-			return fail("changed-lines line %d is not valid: %v. Fix: %s", n, err, listFix)
+			return nil, pathChanges{}, refusef("changed-lines line %d is not valid: %v. Fix: %s", n, err, listFix)
 		}
 		if path.Ext(file) == ".py" {
 			named = append(named, file)
@@ -105,7 +101,7 @@ func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, pathCha
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return fail("the changed-lines list cannot be read. Fix: %s", listFix)
+		return nil, pathChanges{}, refusef("the changed-lines list cannot be read. Fix: %s", listFix)
 	}
 	slices.Sort(named)
 	for _, f := range slices.Compact(named) {
@@ -113,7 +109,7 @@ func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, pathCha
 			continue
 		}
 		if !isRegularFile(proj.dir, f) {
-			return fail("changed-lines names %s, which is not a file in the tree. Fix: regenerate the list from the current tree", f)
+			return nil, pathChanges{}, refusef("changed-lines names %s, which is not a file in the tree. Fix: regenerate the list from the current tree", f)
 		}
 	}
 	return set, paths, nil
