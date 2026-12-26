@@ -43,8 +43,9 @@ const (
 	utilsDir = "utils"
 )
 
-// Place is a file inside one of the rules directories given to Load.
-// Dir indexes that argument list and Path is relative to the directory.
+// Place is a rules directory or a path inside it.
+// Dir indexes the directories given to Load or LoadRule; Scaffold uses index 0.
+// Path is relative to that directory and empty for the directory itself.
 type Place struct {
 	Dir  int
 	Path string
@@ -52,7 +53,6 @@ type Place struct {
 
 // Fault is one reason a rule directory cannot be trusted.
 // At is where it is, and is nil for a fault that concerns no rules directory, such as a missing ast-grep.
-// Its Path is empty when the fault concerns the directory itself.
 // Rule is the id of the rule it concerns, when it concerns one.
 // Also is the other file involved when two files conflict, such as a rule id defined twice.
 type Fault struct {
@@ -885,7 +885,7 @@ func RuleFiles(dir string) ([]string, error) {
 	return names, nil
 }
 
-// readRule reads the rule file at in dir and its examples. The entry has an empty id when the fault makes the rule unusable.
+// readRule reads one rule file and its examples. The entry has an empty id when a fault makes the rule unusable.
 func readRule(dir string, at Place) (entry, *Fault) {
 	name := at.Path
 	raw, err := os.ReadFile(filepath.Join(dir, name))
