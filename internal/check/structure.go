@@ -34,10 +34,11 @@ type structureVerdict struct {
 func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc scope, skip *excluder, rs *rules.RuleSet) (structureVerdict, *string, error) {
 	var v structureVerdict
 	files, paths := sc.files, sc.paths
+	var unlisted []string
 	var bad *string
 	var err error
 	if files == nil {
-		files, bad, err = worktreeFiles(ctx, env, proj, skip, &paths)
+		files, unlisted, bad, err = worktreeFiles(ctx, env, proj, skip, &paths)
 	}
 	if bad != nil || err != nil {
 		return v, bad, err
@@ -47,14 +48,14 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 		rel, ok := strings.CutPrefix(p, proj.prefix)
 		return ok && !skip.excluded(rel)
 	}
-	found, checked := rs.Structure(files, paths.added, paths.deleted, inScope)
+	found, checked := rs.Structure(files, unlisted, paths.added, paths.deleted, inScope)
 	v.checked = checked
 	for _, f := range found {
 		d := diag.Diagnostic{
 			File: skip.fromRoot(f.Path), Path: f.Path, Line: 1, Col: 1, Code: f.Rule, Sev: diag.Warning, Kind: diag.Finding,
 			Msg: f.Msg, Authored: f.Authored, Note: f.Note, URL: f.URL,
 		}
-		if f.Legacy && (!req.Legacy || !inScope(f.Path)) {
+		if f.Legacy && (f.Unknown || !req.Legacy || !inScope(f.Path)) {
 			continue
 		}
 		if f.Unknown {
@@ -142,7 +143,7 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	for _, p := range files {
 		after[p] = true
 		if !before[p] {
-			paths.added = append(paths.added, p)
+			paths.added = append(paths.added, strings.TrimSuffix(p, "/"))
 		}
 	}
 	for _, p := range sortedKeys(before) {
@@ -154,11 +155,10 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 }
 
 // worktreeFiles lists the files of the project as they are now: tracked and untracked ones that git does not ignore
-// inside a repository, every file outside one.
-func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, paths *pathChanges) ([]string, *string, error) {
-	refuse := func(msg string) ([]string, *string, error) { return nil, &msg, nil }
+// inside a repository, every file outside one. Outside one, unlisted are the excluded directories that cannot be read.
+func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, paths *pathChanges) (files, unlisted []string, bad *string, err error) {
+	refuse := func(msg string) ([]string, []string, *string, error) { return nil, nil, &msg, nil }
 	if !proj.git {
-		var files []string
 		root, err := filepath.EvalSymlinks(proj.dir)
 		if err != nil {
 			return refuse("the project tree cannot be listed (" + err.Error() + "). Fix: check its permissions")
@@ -172,7 +172,7 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 			if err != nil {
 				if skip.matched(rel) {
 					if d != nil && d.IsDir() && rel != "." {
-						files = append(files, rel+"/")
+						unlisted = append(unlisted, rel)
 					}
 					return nil
 				}
@@ -186,11 +186,11 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 		if err != nil {
 			return refuse("the project tree cannot be listed (" + err.Error() + "). Fix: check its permissions")
 		}
-		return files, nil, nil
+		return files, unlisted, nil, nil
 	}
-	fail := func(err error) ([]string, *string, error) {
+	fail := func(err error) ([]string, []string, *string, error) {
 		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
+			return nil, nil, nil, ctx.Err()
 		}
 		return refuse("git could not list the files of the tree (" + gitCause(err) + "). Fix: run git ls-files to see why")
 	}
@@ -205,10 +205,10 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 	for _, p := range paths.added {
 		delete(gone, p)
 	}
-	var files, proven []string
+	var proven []string
 	for _, record := range splitNUL(listed) {
 		p := record[2:]
-		info, excluded, err := lstatWorktree(proj.dir, p, skip)
+		info, excluded, err := lstatWorktree(proj.dir, strings.TrimSuffix(p, "/"), skip)
 		if excluded {
 			if !gone[p] {
 				files = append(files, p)
@@ -230,14 +230,14 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 		if err != nil {
 			return fail(err)
 		}
-		if !info.IsDir() {
+		if info.IsDir() == strings.HasSuffix(p, "/") {
 			files = append(files, p)
 			proven = append(proven, p)
 		}
 	}
 	files, removed := reconcileEntries(files, proven)
 	paths.deleted = compact(append(paths.deleted, removed...))
-	return compact(files), nil, nil
+	return compact(files), nil, nil, nil
 }
 
 func reconcileEntries(entries, proven []string) (kept, removed []string) {

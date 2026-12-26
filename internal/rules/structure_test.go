@@ -188,7 +188,7 @@ func TestStructureFindingsCarryTheRulesWords(t *testing.T) {
 	if rs == nil {
 		t.Fatal(faults)
 	}
-	got, checked := rs.Structure([]string{"app/a/routes.py", "app/old/routes.py"}, []string{"app/a/routes.py"}, nil, nil)
+	got, checked := rs.Structure([]string{"app/a/routes.py", "app/old/routes.py"}, nil, []string{"app/a/routes.py"}, nil, nil)
 	if checked != 1 || len(got) != 4 {
 		t.Fatalf("checked = %d, findings = %+v, want 1 directory and 4 findings", checked, got)
 	}

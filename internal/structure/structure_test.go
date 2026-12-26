@@ -46,7 +46,7 @@ func show(fs []structure.Finding) string {
 
 func check(t *testing.T, r *structure.Rule, files []string, added, deleted []string) string {
 	t.Helper()
-	fs, _ := r.Check(structure.NewTree(files), structure.Changes{Added: added, Deleted: deleted})
+	fs, _ := r.Check(structure.NewTree(files, nil), structure.Changes{Added: added, Deleted: deleted})
 	return show(fs)
 }
 
@@ -91,7 +91,7 @@ func TestDeletingARequiredPathOutsideTheDirectoryLeavesItLegacy(t *testing.T) {
 
 func TestWithoutAddedOrDeletedPathsNothingIsTouched(t *testing.T) {
 	r := parse(t, module)
-	fs, checked := r.Check(structure.NewTree([]string{"app/old/routes.py"}), structure.Changes{})
+	fs, checked := r.Check(structure.NewTree([]string{"app/old/routes.py"}, nil), structure.Changes{})
 	if checked != 0 || len(fs) == 0 {
 		t.Fatalf("checked = %d, findings = %d, want 0 checked and the old violations", checked, len(fs))
 	}
@@ -211,7 +211,7 @@ require: [service.py, schemas/]
 func TestCheckedCountsTouchedDirectoriesOnly(t *testing.T) {
 	r := parse(t, module)
 	files := []string{"app/a/routes.py", "app/b/routes.py"}
-	_, checked := r.Check(structure.NewTree(files), structure.Changes{Added: []string{"app/a/routes.py"}})
+	_, checked := r.Check(structure.NewTree(files, nil), structure.Changes{Added: []string{"app/a/routes.py"}})
 	if checked != 1 {
 		t.Errorf("checked = %d, want 1", checked)
 	}
@@ -275,7 +275,7 @@ func TestExternalChangesLeaveOldIncompleteModuleLegacy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			files := []string{"app/legacy/routes.py"}
 			files = append(files, changes.Added...)
-			fs, checked := r.Check(structure.NewTree(files), changes)
+			fs, checked := r.Check(structure.NewTree(files, nil), changes)
 			want := "app/legacy: missing app/legacy/schemas.py (legacy)\napp/legacy: missing app/legacy/service.py (legacy)"
 			if name == "delete" {
 				want += "\napp/legacy: missing tests/legacy/ (legacy)"
@@ -323,7 +323,7 @@ func TestScopeDoesNotChangePreviousEntryMembership(t *testing.T) {
 		{"directory becomes file", []string{"app/main.py", "app/manual.py"}, []string{"app/manual.py"}, []string{"app/manual.py/generated.py"}, "app/manual.py: unexpected app/manual.py"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fs, checked := r.Check(structure.NewTree(tc.files), structure.Changes{
+			fs, checked := r.Check(structure.NewTree(tc.files, nil), structure.Changes{
 				Added: tc.added, Deleted: tc.deleted,
 				InScope: func(p string) bool { return strings.HasSuffix(p, "/manual.py") },
 			})
@@ -346,7 +346,7 @@ func TestOutOfScopeChangesDoNotActivateOrFailDirectories(t *testing.T) {
 		{"renamed", []string{"app/main.py", "app/helpers/generated.py"}, []string{"app/helpers/generated.py"}, []string{"app/helpers/old.py"}, "app/helpers: unexpected app/helpers/ (legacy)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fs, checked := r.Check(structure.NewTree(tc.files), structure.Changes{
+			fs, checked := r.Check(structure.NewTree(tc.files, nil), structure.Changes{
 				Added: tc.added, Deleted: tc.deleted,
 				InScope: func(string) bool { return false },
 			})
@@ -363,7 +363,7 @@ func TestKnownDirectoryMembershipSurvivesWithoutDescendants(t *testing.T) {
 	for _, required := range []string{"config/", "config"} {
 		t.Run(required, func(t *testing.T) {
 			r := parse(t, "match: app/\nrequire: ["+required+"]")
-			fs, checked := r.Check(structure.NewTree(files), changes)
+			fs, checked := r.Check(structure.NewTree(files, nil), changes)
 			if checked != 1 {
 				t.Errorf("checked = %d, want 1", checked)
 			}
@@ -377,7 +377,7 @@ func TestKnownDirectoryMembershipSurvivesWithoutDescendants(t *testing.T) {
 		})
 	}
 	r := parse(t, "match: app/\nrequire: [main.py, config/]\nextra: error")
-	fs, checked := r.Check(structure.NewTree(files), changes)
+	fs, checked := r.Check(structure.NewTree(files, nil), changes)
 	if got := show(fs); checked != 1 || got != "app/helpers: unexpected app/helpers/ (legacy)" {
 		t.Errorf("checked = %d, findings = %q, want the existing directory kept as legacy", checked, got)
 	}
@@ -388,11 +388,11 @@ func TestUnlistableDirectoriesLeaveUnknownWhatTheyHide(t *testing.T) {
 		return p != "app/config" && !strings.HasPrefix(p, "app/config/") && !strings.HasPrefix(p, "app/helpers/generated")
 	}
 	r := parse(t, "match: app/\nrequire: [config/settings.yml, service.py]")
-	fs, _ := r.Check(structure.NewTree([]string{"app/main.py", "app/config/", "app/new.txt"}), structure.Changes{Added: []string{"app/new.txt"}, InScope: inScope})
+	fs, _ := r.Check(structure.NewTree([]string{"app/main.py", "app/new.txt"}, []string{"app/config"}), structure.Changes{Added: []string{"app/new.txt"}, InScope: inScope})
 	if got, want := show(fs), "app: missing app/config/settings.yml (unknown)\napp: missing app/service.py"; got != want {
 		t.Errorf("findings = %q, want %q", got, want)
 	}
-	files := []string{"app/main.py", "app/helpers/generated/", "app/helpers/manual.py"}
+	files, unlisted := []string{"app/main.py", "app/helpers/manual.py"}, []string{"app/helpers/generated"}
 	added := []string{"app/helpers/generated/data.txt", "app/helpers/manual.py"}
 	r = parse(t, "match: app/\nrequire: [main.py]\nextra: error")
 	for _, tc := range []struct {
@@ -403,9 +403,22 @@ func TestUnlistableDirectoriesLeaveUnknownWhatTheyHide(t *testing.T) {
 		{"hidden", nil, "app/helpers/manual.py: unexpected app/helpers/ (unknown)"},
 		{"known old entry", []string{"app/helpers/old.py"}, "app/helpers: unexpected app/helpers/ (legacy)"},
 	} {
-		fs, _ := r.Check(structure.NewTree(files), structure.Changes{Added: added, Deleted: tc.deleted, InScope: inScope})
+		fs, _ := r.Check(structure.NewTree(files, unlisted), structure.Changes{Added: added, Deleted: tc.deleted, InScope: inScope})
 		if got := show(fs); got != tc.want {
 			t.Errorf("%s: findings = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDirectoriesWithoutAListingAreKnownEntries(t *testing.T) {
+	tree, changes := structure.NewTree([]string{"app/main.py", "app/nested/"}, nil), structure.Changes{Added: []string{"app/nested"}}
+	for body, want := range map[string]string{
+		"require: [main.py]\nextra: error": "app/nested: unexpected app/nested/",
+		"require: [nested/x.py]":           "app: missing app/nested/x.py",
+	} {
+		fs, _ := parse(t, "match: app/\n"+body).Check(tree, changes)
+		if got := show(fs); got != want {
+			t.Errorf("%s: findings = %q, want %q", body, got, want)
 		}
 	}
 }

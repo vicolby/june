@@ -1199,6 +1199,53 @@ func TestStructureRefusesWhatAnUnreadableExcludedDirectoryHides(t *testing.T) {
 	}
 }
 
+func TestStructureLegacyListingIgnoresWhatAnUnreadableExcludedDirectoryHides(t *testing.T) {
+	env := tree(t, map[string]string{
+		"app/orders/config/settings.yml": "x = 1\n", "app/billing/config/settings.yml": "x = 1\n",
+		".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: restore entry'\nmatch: app/{module}/\nrequire: [config/settings.yml]\n",
+		".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [[app/a/config/settings.yml]]\ninvalid: [[app/a/wrong.txt]]\n",
+	})
+	write(t, filepath.Join(env.Dir, "app/orders/new.py"), "x = 1\n")
+	hidden := filepath.Join(env.Dir, "app/billing/config")
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0o755) })
+	if _, err := os.ReadDir(hidden); err == nil {
+		t.Skip("permissions do not prevent directory reads")
+	}
+	for _, legacy := range []bool{false, true} {
+		req := check.Request{Changed: strings.NewReader("app/orders/new.py:added\n"), Exclude: []string{"app/billing/config"}, Legacy: legacy}
+		res, err := check.Change(context.Background(), env, req)
+		if err != nil || res.Exit != 0 || len(res.Diags) != 0 {
+			t.Errorf("legacy=%v: Change = %d, %s, %v, want an untouched directory to leave a clean verdict", legacy, res.Exit, res.Out, err)
+		}
+	}
+}
+
+func TestStructureUntrackedNestedRepositoryIsAKnownDirectory(t *testing.T) {
+	env := repo(t, map[string]string{
+		"app/main.py":                           "x = 1\n",
+		".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: remove it'\nmatch: app/\nrequire: [main.py]\nextra: error\n",
+		".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [[app/main.py]]\ninvalid: [[app/main.py, app/wrong.txt]]\n",
+	})
+	nested := filepath.Join(env.Dir, "app/nested")
+	write(t, filepath.Join(nested, "inner.py"), "x = 1\n")
+	git(t, nested, "init", "-q")
+	git(t, nested, "add", "-A")
+	git(t, nested, "-c", "user.name=june", "-c", "user.email=june@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "inner")
+	for _, mode := range []string{"git", "list"} {
+		req := check.Request{Base: "main"}
+		if mode == "list" {
+			req = check.Request{Changed: strings.NewReader("app/nested:added\n")}
+		}
+		res, err := check.Change(context.Background(), env, req)
+		if err != nil || res.Exit != 1 || len(res.Diags) != 1 || res.Diags[0].Path != "app/nested" || res.Diags[0].Msg != "unexpected app/nested/. Fix: remove it" {
+			t.Errorf("%s: Change = %d, %s, %v, want the new nested repository reported as an unexpected directory", mode, res.Exit, res.Out, err)
+		}
+	}
+}
+
 func TestStructureNonGitRootSymlinkIsTraversed(t *testing.T) {
 	env := tree(t, layoutRules)
 	write(t, filepath.Join(env.Dir, "app/orders/routes.py"), "x = 1\n")

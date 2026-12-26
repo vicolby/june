@@ -267,36 +267,43 @@ type Tree struct{ root *node }
 type node struct {
 	kids   map[string]*node
 	file   bool
+	dir    bool
 	opaque bool // a directory whose entries cannot be listed
 }
 
-func (n *node) isDir() bool { return n.opaque || len(n.kids) > 0 }
+func (n *node) isDir() bool { return n.dir || n.opaque || len(n.kids) > 0 }
 
-// NewTree indexes slash-separated entry paths relative to the repository root.
-// A path with a trailing slash is a directory that exists but whose entries cannot be listed.
-func NewTree(files []string) *Tree {
+// NewTree indexes slash-separated entry paths relative to the repository root; a path with a trailing slash is a directory.
+// unlisted are directories that exist but whose entries cannot be listed, so what lies below them is unknown.
+func NewTree(entries, unlisted []string) *Tree {
 	t := &Tree{root: &node{}}
-	for _, f := range files {
-		dir := strings.HasSuffix(f, "/")
-		n := t.root
-		for _, s := range strings.Split(strings.TrimSuffix(f, "/"), "/") {
-			if n.kids == nil {
-				n.kids = map[string]*node{}
-			}
-			k := n.kids[s]
-			if k == nil {
-				k = &node{}
-				n.kids[s] = k
-			}
-			n = k
-		}
-		if dir {
-			n.opaque = true
+	for _, p := range unlisted {
+		t.add(p).opaque = true
+	}
+	for _, p := range entries {
+		if n := t.add(p); strings.HasSuffix(p, "/") {
+			n.dir = true
 		} else {
 			n.file = true
 		}
 	}
 	return t
+}
+
+func (t *Tree) add(p string) *node {
+	n := t.root
+	for _, s := range strings.Split(strings.TrimSuffix(p, "/"), "/") {
+		if n.kids == nil {
+			n.kids = map[string]*node{}
+		}
+		k := n.kids[s]
+		if k == nil {
+			k = &node{}
+			n.kids[s] = k
+		}
+		n = k
+	}
+	return n
 }
 
 // find is the node at p. When there is none, hidden is true if a directory above p cannot be listed, so p may exist.
@@ -403,17 +410,20 @@ func index(t *Tree, c Changes) changed {
 		}
 	}
 	before := slices.Clone(c.Deleted)
-	var doubt []string
+	var unlisted, doubt []string
 	var retain func(*node, string)
 	retain = func(n *node, p string) {
 		if !addedPaths[p] {
 			if n.file {
 				before = append(before, p)
 			}
+			if n.dir {
+				before = append(before, p+"/")
+			}
 			if n.opaque && addedBelow[p] {
 				doubt = append(doubt, p+"/")
 			} else if n.opaque {
-				before = append(before, p+"/")
+				unlisted = append(unlisted, p)
 			}
 		}
 		for name, kid := range n.kids {
@@ -421,7 +431,7 @@ func index(t *Tree, c Changes) changed {
 		}
 	}
 	retain(t.root, "")
-	old, unsure := NewTree(before), NewTree(doubt)
+	old, unsure := NewTree(before, unlisted), NewTree(doubt, nil)
 	for p := range ch.firstAdded {
 		prev, hidden := old.find(p)
 		now, _ := t.find(p)
@@ -543,7 +553,7 @@ func (r *Rule) Verify(valid, invalid [][]string) []Misbehavior {
 		want     bool // whether the rule must report the example
 	}{{"valid", valid, false}, {"invalid", invalid, true}} {
 		for i, files := range list.examples {
-			fs, _ := r.Check(NewTree(files), Changes{Added: files})
+			fs, _ := r.Check(NewTree(files, nil), Changes{Added: files})
 			if (len(fs) > 0) == list.want {
 				continue
 			}
