@@ -77,7 +77,7 @@ func change(t *testing.T, env check.Env, list string) check.Result {
 	return res
 }
 
-var summaryLine = regexp.MustCompile(`^june: \d+ errors?, \d+ warnings?, \d+ opt-outs?; checked \d+ files?, \d+ changed lines?(; \d+ files? skipped, not readable as text)?(; \d+ changed \.py paths? skipped[^;]*)*(; note: [^;]*)?(; base \S+ \([a-z. /-]+\))?(; \d+ files? excluded)?\n$`)
+var summaryLine = regexp.MustCompile(`^june: \d+ errors?, \d+ warnings?, \d+ opt-outs?; checked \d+ files?, \d+ changed lines?(; \d+ files? skipped, not readable as text)?(; \d+ changed \.py paths? skipped[^;]*)*(; note: [^;]*)?(; structure: \d+ (?:directory|directories) checked)?(; base \S+ \([a-z. /-]+\))?(; \d+ files? excluded)?\n$`)
 
 // skippedText is the warning june prints when a Python file is left out of the scan.
 func skippedText(file, reason string) string {
@@ -316,9 +316,10 @@ func TestCancellationAbandonsOpenChangedLines(t *testing.T) {
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close() }() // io.Pipe closes always return nil.
 	defer func() { _ = writer.Close() }()
-	env := check.Env{Dir: t.TempDir()}
+	env := tree(t, map[string]string{"app.py": "x = 1\n"})
 	done := make(chan error, 1)
 	go func() {
+		defer func() { _ = reader.Close() }()
 		_, err := check.Change(ctx, env, check.Request{Changed: reader})
 		done <- err
 	}()

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,6 +21,8 @@ import (
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/vicolby/june/internal/structure"
 )
 
 const (
@@ -78,6 +81,28 @@ type entry struct {
 	doc   string
 	ex    exampleDoc
 	meta  ruleMeta
+	// sx is set for a structure rule, whose examples are lists of paths and which ast-grep never sees.
+	sx *structureEntry
+}
+
+// structureEntry is a structure rule and what a finding of it says.
+type structureEntry struct {
+	rule              *structure.Rule
+	severity, message string
+	examples          structureExamples
+}
+
+type structureExamples struct {
+	ID      string     `yaml:"id"`
+	Valid   [][]string `yaml:"valid"`
+	Invalid [][]string `yaml:"invalid"`
+}
+
+func (e entry) exampleCount() int {
+	if e.sx != nil {
+		return len(e.sx.examples.Valid) + len(e.sx.examples.Invalid)
+	}
+	return len(e.ex.Valid) + len(e.ex.Invalid)
 }
 
 // ruleMeta is what a finding of a rule says beyond its message.
@@ -94,16 +119,25 @@ type utilEntry struct {
 
 // RuleSet is a set of rules whose examples all behaved.
 type RuleSet struct {
-	bin      string
-	version  string
-	docs     []ruleSource
-	utils    []ruleSource
-	meta     map[string]ruleMeta
-	ids      map[string]bool
-	rules    int
-	examples int
+	bin     string
+	version string
+	docs    []ruleSource
+	utils   []ruleSource
+	meta    map[string]ruleMeta
+	ids     map[string]bool
+	// structure holds the structure rules, which june evaluates itself over the file tree.
+	structure []structureRule
+	rules     int
+	examples  int
 	// scoped is true when some rule carries files or ignores, which only hold for a file staged at its real path.
 	scoped bool
+}
+
+// structureRule is a verified structure rule with the words of its findings.
+type structureRule struct {
+	id, severity, message string
+	meta                  ruleMeta
+	rule                  *structure.Rule
 }
 
 // Rules is the number of rules that were verified.
@@ -114,6 +148,58 @@ func (rs *RuleSet) Version() string { return rs.version }
 
 // Examples is the number of valid and invalid examples that were verified.
 func (rs *RuleSet) Examples() int { return rs.examples }
+
+// HasStructure reports whether the set holds structure rules, which Scan does not run and Structure does.
+func (rs *RuleSet) HasStructure() bool { return len(rs.structure) > 0 }
+
+// StructureFinding is one violation of a structure rule.
+type StructureFinding struct {
+	// Path is the repository-root path the finding attaches to, without a trailing slash.
+	Path     string
+	Rule     string
+	Severity string
+	// Msg is what is wrong, in june's words, then the rule's own message. When Unknown, it is only why june cannot tell.
+	Msg string
+	// Authored is the part of Msg that people wrote: the rule's message and the entry it is about.
+	Authored string
+	// Note and URL are the rule's note and url fields, empty when it has none.
+	Note, URL string
+	// Legacy is true when the change did not cause the violation.
+	Legacy bool
+	// Unknown is true when the files cannot show whether this is a violation: a directory that cannot be listed hides it.
+	Unknown bool
+}
+
+// Structure judges every structure rule over the files that exist after a change, given the paths the change added and
+// deleted. unlisted are directories that exist but whose entries cannot be listed. All paths are slash-separated and
+// relative to the repository root. checked counts the directories the change
+// touched, over all rules. Findings are sorted by rule, then path.
+func (rs *RuleSet) Structure(files, unlisted, added, deleted []string, inScope func(string) bool) (findings []StructureFinding, checked int) {
+	tree := structure.NewTree(files, unlisted)
+	changes := structure.Changes{Added: added, Deleted: deleted, InScope: inScope}
+	for _, r := range rs.structure {
+		found, n := r.rule.Check(tree, changes)
+		checked += n
+		for _, f := range found {
+			msg := f.Detail() + ". " + r.message
+			if f.Unknown {
+				msg = f.Detail()
+			}
+			findings = append(findings, StructureFinding{
+				Path: f.Path, Rule: r.id, Severity: r.severity, Msg: msg,
+				Authored: r.message + "\x00" + f.Entry(), Note: r.meta.note, URL: r.meta.url, Legacy: f.Legacy, Unknown: f.Unknown,
+			})
+		}
+	}
+	sort.SliceStable(findings, func(i, j int) bool {
+		a, b := findings[i], findings[j]
+		if a.Rule != b.Rule {
+			return a.Rule < b.Rule
+		}
+		return a.Path < b.Path
+	})
+	return findings, checked
+}
 
 // Match is one rule match anchored at its first line. Line and Col are one-based.
 type Match struct {
@@ -184,6 +270,7 @@ type ruleDoc struct {
 	ID       string    `yaml:"id"`
 	Message  string    `yaml:"message"`
 	Language string    `yaml:"language"`
+	Kind     string    `yaml:"kind"`
 	Severity yaml.Node `yaml:"severity"`
 	Note     yaml.Node `yaml:"note"`
 	URL      yaml.Node `yaml:"url"`
@@ -321,19 +408,41 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 		}
 		entries = kept
 	}
-	if faults := verify(ctx, bin, dirs, all, utils, only); len(faults) > 0 {
+	var ordinary []entry
+	for _, e := range all {
+		if e.sx == nil {
+			ordinary = append(ordinary, e)
+		}
+	}
+	if len(ordinary) > 0 || len(utils) > 0 {
+		namesOrdinary := only == "" || slices.ContainsFunc(ordinary, func(e entry) bool { return e.id == only })
+		if faults := verify(ctx, bin, dirs, ordinary, utils, only, len(ordinary) == 0 || !namesOrdinary); len(faults) > 0 {
+			return nil, faults
+		}
+	}
+	var structural []structureRule
+	for _, e := range entries {
+		if e.sx != nil {
+			faults = append(faults, verifyStructure(e)...)
+		}
+	}
+	if len(faults) > 0 {
 		return nil, faults
 	}
-	docs := make([]ruleSource, len(entries))
+	docs := make([]ruleSource, 0, len(entries))
 	ids := make(map[string]bool, len(entries))
 	meta := make(map[string]ruleMeta, len(entries))
 	total := 0
 	scoped := false
-	for i, e := range entries {
-		docs[i] = ruleSource{id: e.id, text: e.doc}
+	for _, e := range entries {
 		ids[e.id] = true
 		meta[e.id] = e.meta
-		total += len(e.ex.Valid) + len(e.ex.Invalid)
+		total += e.exampleCount()
+		if e.sx != nil {
+			structural = append(structural, structureRule{id: e.id, severity: e.sx.severity, message: e.sx.message, meta: e.meta, rule: e.sx.rule})
+			continue
+		}
+		docs = append(docs, ruleSource{id: e.id, text: e.doc})
 		for _, k := range ruleKeys([]byte(e.doc)) {
 			scoped = scoped || k == "files" || k == "ignores"
 		}
@@ -342,7 +451,7 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 	for i, u := range utils {
 		us[i] = u.ruleSource
 	}
-	return &RuleSet{bin: bin, version: version, docs: docs, utils: us, meta: meta, ids: ids, rules: len(entries), examples: total, scoped: scoped}, nil
+	return &RuleSet{bin: bin, version: version, docs: docs, utils: us, meta: meta, ids: ids, structure: structural, rules: len(entries), examples: total, scoped: scoped}, nil
 }
 
 // knownID reports the file that already owns id. Comparison is case-insensitive because staging uses the id as a filename.
@@ -807,14 +916,20 @@ func readRule(dir, name string) (entry, []Fault) {
 	if doc.ID == "." || doc.ID == ".." || strings.ContainsAny(doc.ID, "/\\") {
 		return entry{}, []Fault{{Path: name, Cause: "the rule id is not a filename", Fix: "use a rule id without path separators"}}
 	}
-	if !strings.EqualFold(doc.Language, "python") {
+	keys := usedKeys
+	switch {
+	case doc.Kind == structure.Kind:
+		keys = structure.Keys
+	case doc.Kind != "":
+		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has kind %q, which june does not accept", doc.ID, doc.Kind), Fix: "remove kind for an ast-grep rule, or write kind: " + structure.Kind + " for a structure rule"}}
+	case !strings.EqualFold(doc.Language, "python"):
 		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: "the rule language is not Python", Fix: "set language to python"}}
 	}
 	if fault, ok := severityFault(name, doc); !ok {
 		return entry{}, []Fault{fault}
 	}
-	if unused := unusedKeys(raw); len(unused) > 0 {
-		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which june does not use", doc.ID, quoteKeys(unused)), Fix: "remove it; june reads only " + strings.Join(usedKeys, ", ") + ", so put the correction in the message"}}
+	if unused := unusedKeys(raw, keys); len(unused) > 0 {
+		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which june does not use", doc.ID, quoteKeys(unused)), Fix: "remove it; june reads only " + strings.Join(keys, ", ") + ", so put the correction in the message"}}
 	}
 	if strings.TrimSpace(doc.Message) == "" {
 		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has an empty message", doc.ID), Fix: "write the corrective instruction in the message"}}
@@ -837,10 +952,29 @@ func readRule(dir, name string) (entry, []Fault) {
 		*field.dst = strings.TrimSpace(field.node.Value)
 	}
 
+	var sx *structureEntry
+	if doc.Kind == structure.Kind {
+		rule, bad := structure.Parse(raw)
+		if bad != nil {
+			return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s %s", doc.ID, bad.Cause), Fix: bad.Fix}}
+		}
+		severity := doc.Severity
+		for severity.Kind == yaml.AliasNode {
+			severity = *severity.Alias
+		}
+		sx = &structureEntry{rule: rule, severity: severity.Value, message: doc.Message}
+	}
+
 	sidecar := filepath.Join(testsDir, doc.ID+"-test.yml")
 	rawEx, err := os.ReadFile(filepath.Join(dir, sidecar))
 	if err != nil {
 		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has no examples", doc.ID), Fix: fmt.Sprintf("add %s with valid and invalid examples", sidecar)}}
+	}
+	if sx != nil {
+		if fault := readStructureExamples(sidecar, doc.ID, rawEx, sx); fault != nil {
+			return entry{}, []Fault{*fault}
+		}
+		return entry{id: doc.ID, doc: strings.TrimRight(string(raw), "\n"), meta: meta, sx: sx}, nil
 	}
 	var ex exampleDoc
 	if err := decodeDocument(rawEx, &ex); err != nil {
@@ -853,6 +987,52 @@ func readRule(dir, name string) (entry, []Fault) {
 		return entry{}, []Fault{{Path: sidecar, Rule: doc.ID, Cause: fmt.Sprintf("rule %s needs both valid and invalid examples", doc.ID), Fix: "add at least one of each"}}
 	}
 	return entry{id: doc.ID, doc: strings.TrimRight(string(raw), "\n"), ex: ex, meta: meta}, nil
+}
+
+// readStructureExamples reads the sidecar of a structure rule, whose examples are lists of file paths.
+func readStructureExamples(sidecar, id string, raw []byte, sx *structureEntry) *Fault {
+	fault := func(cause, fix string) *Fault { return &Fault{Path: sidecar, Rule: id, Cause: cause, Fix: fix} }
+	if err := decodeDocument(raw, &sx.examples); err != nil {
+		return fault("the examples must be one valid YAML document whose valid and invalid entries are lists of file paths", "write each example as a list of paths, such as - [app/orders/routes.py, app/orders/service.py]")
+	}
+	ex := sx.examples
+	if ex.ID != id {
+		return fault("the examples id does not match the rule id", "set the examples id to "+id)
+	}
+	if len(ex.Valid) == 0 || len(ex.Invalid) == 0 {
+		return fault(fmt.Sprintf("rule %s needs both valid and invalid examples", id), "add at least one of each")
+	}
+	for _, list := range [][][]string{ex.Valid, ex.Invalid} {
+		for _, files := range list {
+			for _, f := range files {
+				if f == "" || f != pathpkg.Clean(f) || pathpkg.IsAbs(f) || f == ".." || strings.HasPrefix(f, "../") || strings.HasSuffix(f, "/") {
+					return fault(fmt.Sprintf("the example path %q is not a clean file path relative to the repository root", f), "write file paths such as app/orders/routes.py, without a leading or trailing / and without . or .. segments")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// verifyStructure checks the examples of a structure rule, one fault per misbehaving example.
+func verifyStructure(e entry) []Fault {
+	path := filepath.Join(testsDir, e.id+"-test.yml")
+	var faults []Fault
+	for _, m := range e.sx.rule.Verify(e.sx.examples.Valid, e.sx.examples.Invalid) {
+		list := e.sx.examples.Valid
+		problem := "is reported by the rule (" + m.Detail + ")"
+		if m.List == "invalid" {
+			list, problem = e.sx.examples.Invalid, "is not reported by the rule"
+		}
+		faults = append(faults, Fault{
+			Dir: e.place.Dir, Path: path, Rule: e.id,
+			Cause:        fmt.Sprintf("rule %s %s example #%d %q %s", e.id, m.List, m.Index, strings.Join(list[m.Index-1], ", "), problem),
+			Fix:          fmt.Sprintf(exampleFixHint, path),
+			ExampleList:  m.List,
+			ExampleIndex: m.Index,
+		})
+	}
+	return faults
 }
 
 // severityFault refuses a rule whose severity is not error or warning, because any other rule could never fail a check.
@@ -924,11 +1104,11 @@ func ruleKeys(raw []byte) []string {
 	return keys
 }
 
-// unusedKeys lists the top-level keys of a rule that june does not use, sorted.
-func unusedKeys(raw []byte) []string {
+// unusedKeys lists the top-level keys of a rule that are not among used, sorted.
+func unusedKeys(raw []byte, used []string) []string {
 	var out []string
 	for _, k := range ruleKeys(raw) {
-		if !slices.Contains(usedKeys, k) {
+		if !slices.Contains(used, k) {
 			out = append(out, k)
 		}
 	}
@@ -962,7 +1142,8 @@ var (
 )
 
 // verify runs the examples of every rule through ast-grep in a scratch directory.
-func verify(ctx context.Context, bin string, dirs []string, entries []entry, utils []utilEntry, only string) []Fault {
+// unexamined is true when only names a structure rule, so no example of an ast-grep rule runs, and the rules are still parsed.
+func verify(ctx context.Context, bin string, dirs []string, entries []entry, utils []utilEntry, only string, unexamined bool) []Fault {
 	scratch, err := os.MkdirTemp("", "june-rules-")
 	if err != nil {
 		return []Fault{general("the examples cannot be run", "make the temporary directory writable")}
@@ -1053,6 +1234,9 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 		name := m[1]
 		at := where[strings.TrimSuffix(strings.TrimPrefix(name, "rules"+string(filepath.Separator)), ".yml")]
 		return []Fault{{Dir: at.place.Dir, Path: at.place.Path, Rule: at.id, Cause: "ast-grep cannot parse the rule (" + oneLine(failureReason(text)) + ")", Fix: "fix the rule so ast-grep accepts it"}}
+	}
+	if unexamined && strings.Contains(text, "No test cases were run") {
+		return nil
 	}
 	cause := "the examples cannot be run"
 	if reason := reasonLine(strings.TrimPrefix(strings.TrimSpace(text), "Error: "), scratch); reason != "" {

@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/vicolby/june/internal/pathglob"
 )
 
 const defaultConfig = ".june/config.yml"
@@ -31,6 +33,7 @@ type config struct {
 
 // project is where june's own files live: the repository root, or the working directory outside git.
 type project struct {
+	git    bool // dir is a git repository root
 	dir    string
 	prefix string // the working directory under dir, slash-separated with a trailing slash, "" when they are the same
 	cfg    config
@@ -70,7 +73,7 @@ func findProject(ctx context.Context, env Env) (project, *string) {
 		return p, &msg
 	}
 	if root != "" {
-		p.dir, p.prefix = root, prefix
+		p.dir, p.prefix, p.git = root, prefix, true
 	}
 	if _, err := os.Lstat(resolve(p.dir, ".june/config.yaml")); err == nil {
 		msg := ".june/config.yaml is not read. Fix: rename it to " + defaultConfig
@@ -135,7 +138,7 @@ func sameDir(a, b string) bool {
 func excludes(env Env, p project, req Request) (*excluder, *string) {
 	ex := &excluder{}
 	for _, g := range p.cfg.Exclude {
-		seg, ok := parseGlob(g)
+		seg, ok := pathglob.Parse(g)
 		if !ok {
 			return nil, badGlob(g)
 		}
@@ -145,7 +148,7 @@ func excludes(env Env, p project, req Request) (*excluder, *string) {
 		ex.prefix = strings.Split(strings.TrimSuffix(p.prefix, "/"), "/")
 	}
 	for _, g := range req.Exclude {
-		seg, ok := parseGlob(g)
+		seg, ok := pathglob.Parse(g)
 		if !ok {
 			return nil, badGlob(g)
 		}
@@ -218,7 +221,7 @@ func (e *excluder) matched(file string) bool {
 	if !outsideWorkDir(file) {
 		for n := 1; n <= len(segs); n++ {
 			for _, g := range e.globs {
-				if matchSegments(g, segs[:n]) {
+				if pathglob.Match(g, segs[:n]) {
 					return true
 				}
 			}
@@ -227,7 +230,7 @@ func (e *excluder) matched(file string) bool {
 	full := rootSegments(e.prefix, segs)
 	for n := 1; n <= len(full); n++ {
 		for _, g := range e.rootGlobs {
-			if matchSegments(g, full[:n]) {
+			if pathglob.Match(g, full[:n]) {
 				return true
 			}
 		}
@@ -267,55 +270,9 @@ func (e *excluder) fromRoot(root string) string {
 	return strings.Repeat("../", len(e.prefix)-i) + strings.Join(rootSegs[i:], "/")
 }
 
-// parseGlob splits a glob into slash-separated segments. A leading "./" and a trailing "/" mean nothing.
-func parseGlob(g string) ([]string, bool) {
-	g = strings.TrimSuffix(strings.TrimPrefix(filepath.ToSlash(g), "./"), "/")
-	if g == "" || strings.HasPrefix(g, "/") {
-		return nil, false
-	}
-	segs := strings.Split(g, "/")
-	for _, s := range segs {
-		if s == "" {
-			return nil, false
-		}
-		if _, err := path.Match(s, ""); err != nil {
-			return nil, false
-		}
-	}
-	return segs, true
-}
-
 // excluded reports whether file, a slash-separated path relative to the working directory, is left out of the check.
 // A glob that matches a directory excludes everything under it.
 func (e *excluder) excluded(file string) bool { return e.outside(file) || e.matched(file) }
-
-// matchSegments matches a glob against path segments: "**" is any number of whole segments, other segments follow path.Match.
-func matchSegments(glob, segs []string) bool {
-	for len(glob) > 0 {
-		if glob[0] == "**" {
-			for len(glob) > 1 && glob[1] == "**" {
-				glob = glob[1:]
-			}
-			if len(glob) == 1 {
-				return true
-			}
-			for i := 0; i <= len(segs); i++ {
-				if matchSegments(glob[1:], segs[i:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(segs) == 0 {
-			return false
-		}
-		if ok, _ := path.Match(glob[0], segs[0]); !ok {
-			return false
-		}
-		glob, segs = glob[1:], segs[1:]
-	}
-	return len(segs) == 0
-}
 
 // filter splits files into those to check and the count excluded by a glob. A file outside the narrowed paths is dropped uncounted.
 func (e *excluder) filter(files []string) ([]string, int) {

@@ -8,11 +8,13 @@ It owns deterministic enforcement of guideline rules on the lines a change touch
 Every rule that can be decided from a single file's syntax tree belongs in june, and the skill keeps only judgment, taste, and design guidance.
 A rule is never maintained twice, once as prose and once as code.
 The check never reads guideline prose and never judges what a rule means.
-A rule that needs the import graph or any cross-file knowledge stays in the skill or in the tool built for it.
+A rule that needs the import graph or the contents of more than one file stays in the skill or in the tool built for it.
+A rule about which files and folders exist is the one cross-file exception: ast-grep cannot see it, so june evaluates it itself over the file tree, as a structure rule.
 
 ## Existing code never excuses a new violation
 Agents imitate the code in front of them, so legacy violations teach new ones.
-june fails exactly the lines a change adds or edits, never the enclosing function or file, and no rule widens that scope.
+june fails exactly the lines a change adds or edits, never the enclosing function or file, and no ast-grep rule widens that scope.
+A structure rule has no lines: it judges a directory only when the change adds, renames or deletes a path under it, so an old violation in a directory the change left alone never fails.
 An old violation on an untouched line never fails a build.
 A touched line that violates a rule always fails, however many neighbors do the same.
 That strictness is the default, and a whitespace-only edit counts as a touch.
@@ -40,7 +42,7 @@ Rules are ast-grep rules, and june owns them directly, never as configuration fo
 ## Scope
 june is not a linter engine, not a replacement for ruff or mypy, and not a rule marketplace.
 The check path has no model.
-Version 1 checks Python only.
+Version 1 checks Python only; structure rules judge the paths of any file.
 june ships no rules: the user supplies their own.
 It ships through Homebrew, with ast-grep as a dependency.
 It also ships as release binaries for darwin and linux, with ast-grep installed separately.

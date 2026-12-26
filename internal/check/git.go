@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // scope names the base a git run judged against and where june got it.
@@ -26,6 +27,16 @@ type scope struct {
 	// notRegular counts changed .py paths june left out because they are not regular files.
 	notRegular int
 	notPresent int
+	files      []string
+	paths      pathChanges
+}
+
+// gitRange is the change a git run judged: the merge base, and whether the other side is the index or a commit
+// instead of the worktree.
+type gitRange struct {
+	mergeBase string
+	staged    bool
+	toRef     string
 }
 
 // fullDepth is the fix for a GitLab clone too shallow to hold the merge request diff base.
@@ -107,7 +118,7 @@ func pullRequestEvent(env Env) bool {
 // ignoreSpace reads the patch with git diff -w, so a line that differs from its old self only in whitespace is not touched.
 // Paths are relative to env.Dir. The returned message is a complete "<cause>. Fix: <instruction>" refusal.
 // A cancelled context returns its error.
-func gitTouched(ctx context.Context, env Env, base, source string, ignoreSpace bool, skip *excluder) (touchedSet, scope, *string, error) {
+func gitTouched(ctx context.Context, env Env, proj project, base, source string, ignoreSpace bool, skip *excluder, snapshot bool) (touchedSet, scope, *string, error) {
 	sc := scope{base: base, source: source}
 	staged := false
 	toRef := ""
@@ -240,14 +251,7 @@ func gitTouched(ctx context.Context, env Env, base, source string, ignoreSpace b
 		}
 	}
 
-	prefix, err := git(ctx, env, "", "rev-parse", "--show-prefix")
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, scope{}, nil, ctx.Err()
-		}
-		return refuse("git could not locate the working directory (%s). Fix: run git status to see why", gitCause(err))
-	}
-	prefix = strings.TrimSuffix(prefix, "\n")
+	prefix := proj.prefix
 	// A local run (no staged diff, no ref range) judges the worktree, so it also sees untracked files,
 	// and a tracked file that is absent because of a sparse checkout.
 	local := !staged && toRef == ""
@@ -260,7 +264,7 @@ func gitTouched(ctx context.Context, env Env, base, source string, ignoreSpace b
 		}
 		sc.notRegular += notRegular
 		var flagged []string
-		if absent, flagged, bad, err = indexFlags(ctx, env, prefix, skip); bad != nil || err != nil {
+		if absent, flagged, bad, err = indexFlags(ctx, env, proj.dir, prefix, skip); bad != nil || err != nil {
 			return nil, scope{}, bad, err
 		}
 		// Preserve the caller's index unless untracked files, flags or exclusions need a private overlay.
@@ -490,6 +494,13 @@ func gitTouched(ctx context.Context, env Env, base, source string, ignoreSpace b
 		return nil, scope{}, nil, err
 	}
 	sc.scanDir = scanDir
+	if snapshot {
+		var bad *string
+		sc.files, sc.paths, bad, err = gitStructure(ctx, env, gitRange{mergeBase: strings.TrimSpace(mb), staged: staged, toRef: toRef})
+		if bad != nil || err != nil {
+			return nil, scope{}, bad, err
+		}
+	}
 	keepScan = true
 	return set, sc, nil, nil
 }
@@ -589,7 +600,7 @@ func maskExcluded(ctx context.Context, env Env, skip *excluder, excluded touched
 // absent holds the repository paths that a sparse checkout left out of the worktree.
 // flagged lists the entries a diff against the worktree would misread: one marked assume-unchanged,
 // or skip-worktree while its file is present, hides edits. Each is an index line "mode sha stage<TAB>path".
-func indexFlags(ctx context.Context, env Env, prefix string, skip *excluder) (absent map[string]bool, flagged []string, bad *string, err error) {
+func indexFlags(ctx context.Context, env Env, root, prefix string, skip *excluder) (absent map[string]bool, flagged []string, bad *string, err error) {
 	refuse := func(format string, a ...any) (map[string]bool, []string, *string, error) {
 		msg := fmt.Sprintf(format, a...)
 		return nil, nil, &msg, nil
@@ -612,16 +623,16 @@ func indexFlags(ctx context.Context, env Env, prefix string, skip *excluder) (ab
 			continue
 		}
 		_, name, _ := strings.Cut(entry, "\t")
-		if skip.matched(name) {
-			continue
-		}
 		if tag == 'S' || tag == 's' {
-			_, err := os.Lstat(filepath.Join(env.Dir, filepath.FromSlash(name)))
+			_, excluded, err := lstatWorktree(root, path.Join(prefix, name), skip)
+			if excluded {
+				continue
+			}
 			if os.IsNotExist(err) {
 				absent[path.Join(prefix, name)] = true // skip-worktree: a diff never looks at the worktree for it
 				continue
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, syscall.ENOTDIR) {
 				return refuse("sparse file %q cannot be inspected. Fix: check its permissions and run june again", name)
 			}
 		}
@@ -652,14 +663,11 @@ func overlayIndex(ctx context.Context, env Env, dir, prefix string, fresh, flagg
 		return env, &msg, nil
 	}
 	const prepare = "a temporary git index cannot be prepared. Fix: run git status and check temporary directory permissions"
-	located, err := git(ctx, env, "", "rev-parse", "--git-path", "index")
+	located, err := git(ctx, env, "", "rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
 		return fail(fmt.Sprintf("git could not locate its index (%s). Fix: run git status to see why", gitCause(err)))
 	}
 	real := strings.TrimSuffix(located, "\n")
-	if !filepath.IsAbs(real) {
-		real = filepath.Join(env.Dir, real)
-	}
 	copyTo := filepath.Join(dir, "index")
 	if data, err := os.ReadFile(real); err == nil {
 		if err := os.WriteFile(copyTo, data, 0o600); err != nil {

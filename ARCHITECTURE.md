@@ -6,21 +6,25 @@ It holds the module map and the invariants. Everything else is in the code and i
 ## Modules
 
 ```
-cmd/june -> check -> rules   (load and verify rules, scan files)
-                  -> diag    (render diagnostics)
+cmd/june -> check -> rules      (load and verify rules, scan files)
+                           -> structure (judge directory layout over the file tree)
+                  -> diag               (render diagnostics)
 ```
 
-Layout: `cmd/june`, `internal/{check,rules,diag}`, plus `internal/install`. Tests keep fixture rules in `testdata/rules` and `internal/rules/testdata`; june ships no rules.
+Layout: `cmd/june`, `internal/{check,rules,structure,diag,pathglob}`, plus `internal/install`. Tests keep fixture rules in `testdata/rules` and `internal/rules/testdata`; june ships no rules.
 
 - `cmd/june` is a shell and owns no decision. It maps flags to a `check.Request`, snapshots the environment, writes the output and report files, and returns the exit code.
 - `check` is the deep module. It decides one change: which lines are touched, which findings land on them, which opt-outs apply, and the exit code. It hides repo discovery, CI detection and scope inference, merge-base and shallow-clone handling, diff parsing, the changed-lines list parser, opt-out matching and sorting.
 - `rules` owns ast-grep rules, their sidecar examples (`rule-tests/<id>-test.yml`), the shared `utils/` rules and the `june new` scaffold. A rule set loads only if every example behaves, so an unverified rule never produces a verdict. It checks the ast-grep version before verifying examples, stages files at their repository-root paths so a rule's `files` and `ignores` apply the same from any directory, refuses rule keys june does not use (`note` and `url` are used: they travel with each finding), runs ast-grep and hides the invocation, source encodings, and the zero-based to one-based line shift. `RuleSet.Version` is the version a verdict used.
+- `structure` is the evaluator of structure rules (`kind: structure`), which assert that files and folders exist, something ast-grep cannot do because it reads one file at a time. Its interface is `Parse` a rule, `NewTree` of the files after a change, `Check` a rule against that tree and the paths the change added and deleted, and `Verify` its examples, which are lists of paths. It is pure: no I/O, no git. `rules` loads and verifies structure rules beside ast-grep rules and shares one id namespace; `check` reads the tree and the added and deleted paths from git, or from the supplied list's `path:added` and `path:deleted` lines, which is the second adapter at that seam.
+- `pathglob` is the one path glob (`*` within a segment, `**` across segments) shared by exclusion and structure `ignores`.
 - `diag` is the one ruff-shaped vocabulary for findings, opt-outs, legacy matches, rule faults, june's own failures and its coverage notices, and renders it as text, GitHub, GitLab, JSON or SARIF. `june verify` reuses it: a failing example is a failure that carries its file, rule and example.
 
 ## Invariants
 
 - Path exclusions follow the [exclusion contract](README.md#excluding-paths); positional narrowing and project defaults follow [Usage](README.md#usage) and [Config file](README.md#config-file).
-- Exit 1 if and only if an error-severity match is anchored on a touched line with no valid opt-out. Warnings, legacy matches and opt-outs never change the exit code.
+- Exit 1 if and only if an error-severity match is anchored on a touched line with no valid opt-out, or an error-severity structure finding is not legacy. Warnings, legacy matches and opt-outs never change the exit code.
+- A structure rule judges a directory only when the change added, renamed or deleted a path under it; an edit to a file's content is not a change to structure. Anything else it finds is legacy. A structure finding has no line, so it has no opt-out comment; its rule's `ignores` is the exemption. See the [structure rules contract](README.md#structure-rules).
 - Exit 2 means june could not give a verdict (no base, shallow clone, bad rules, missing ast-grep, bad list, unwritable report). Output reads `june: error: <cause>. Fix: <instruction>`.
 - A touched line is one added or edited in the post-image. With `--ignore-whitespace`, a line whose only change is whitespace (`git diff -w`) is not touched; a line with any other edit still is. Pure deletions, mode changes and pure renames touch nothing. A new file touches every line, including an untracked file in a local run.
 - A match is judged on its first line only, so rules match the smallest wrong node.

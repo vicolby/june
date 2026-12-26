@@ -39,6 +39,9 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/june" ./cmd/june
           JUNE="$RUNNER_TEMP/june" sh testdata/e2e/run.sh gitlab
+      # Structure rules on a fastapi-style repository: the binary, real git, and the supplied-list path.
+      - name: Structure rules on a fixture repository
+        run: JUNE="$RUNNER_TEMP/june" sh testdata/e2e/structure.sh
 
   # The one check context named "test" that branch protection requires, whatever the matrix is.
   test:

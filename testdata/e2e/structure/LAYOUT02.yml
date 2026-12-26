@@ -1,0 +1,8 @@
+id: LAYOUT02
+kind: structure
+severity: error
+message: "The app/ folder holds main.py and module folders only. Fix: move the file into a module folder."
+match: app/
+require: [main.py]
+allow: [__init__.py, "*/"]
+extra: error

@@ -487,8 +487,9 @@ func TestBaseFlagJudgesGitChanges(t *testing.T) {
 }
 
 func TestBareJuneOutsideGitWithoutAListExitsTwo(t *testing.T) {
-	dir := t.TempDir()
-	env := check.Env{Dir: dir, Vars: map[string]string{"GIT_CEILING_DIRECTORIES": filepath.Dir(dir)}}
+	// Rules are present so the run reaches the change source: a run without rules stops at that first.
+	env := project(t)
+	env.Vars = map[string]string{"GIT_CEILING_DIRECTORIES": filepath.Dir(env.Dir)}
 	var out, errOut bytes.Buffer
 	code := run(context.Background(), nil, strings.NewReader(""), &out, &errOut, env)
 	if code != 2 || !strings.Contains(out.String(), "Fix: run june inside the repository, or pass --changed-lines FILE") || strings.Contains(out.String(), "checked") {

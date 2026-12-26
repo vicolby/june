@@ -75,6 +75,38 @@ june verify                              # every rule, as CI does
 
 Every rule file is still read, so a broken file anywhere refuses the run, but only the named rule's examples run. A failing example is reported by its number in the `valid` or `invalid` list. `--format` takes `text`, `json`, `sarif` or `github` (`gitlab` prints text, since verify has no findings). In JSON a failure names the examples file, the rule and the failing example (`example`: its `list`, `valid` or `invalid`, and its `index` from one), so a tool does not have to parse the sentence. A success has an empty `diagnostics` list and the summary.
 
+## Structure rules
+
+A rule about which files and folders exist cannot be an ast-grep rule, because ast-grep reads one file at a time. It is a rule file with `kind: structure`, and june judges it over the file tree. The contract (what a change judges, how findings read, `--legacy`, `--changed-lines`) is in the [README](../README.md#structure-rules); this is the authoring loop.
+
+```yaml
+# .june/rules/LAYOUT01.yml
+id: LAYOUT01
+kind: structure
+severity: error
+message: "A module holds routes.py, schemas.py, service.py and tests/<module>/. Fix: add the missing entry."
+match: app/{module}/
+require: [routes.py, schemas.py, service.py, "/tests/{module}/"]
+```
+
+```yaml
+# .june/rules/rule-tests/LAYOUT01-test.yml
+id: LAYOUT01
+valid:
+  - [app/orders/routes.py, app/orders/schemas.py, app/orders/service.py, tests/orders/test_service.py]
+invalid:
+  - [app/orders/routes.py, app/orders/schemas.py, tests/orders/test_service.py]
+```
+
+- Each example is a list of file paths relative to the repository root, forming a virtual tree where every path is new. A `valid` tree must have no finding and an `invalid` one at least one. `june new` does not write structure rules; copy this pair.
+- Say what to add in `message`: the finding already names the missing path (`missing app/orders/service.py.`) before it.
+- `require` paths are relative to the matched directory; start one with `/` for the repository root, as `/tests/{module}/` does, and end one with `/` for a directory.
+- To fail on stray files, add `extra: error` and list what else may be there in `allow`: `allow: [__init__.py, "*/"]` for a folder that holds a file and module folders. Only an entry the change adds fails, so adopting the rule needs no cleanup.
+- There is no opt-out comment for a path. Use `ignores`, a list of globs relative to the repository root, such as `ignores: [app/core, "app/**/internal"]`.
+- Cover the edge cases with examples: a module with every file (valid), one missing each required entry (invalid), the ignored folder (valid).
+
+`june verify --rule LAYOUT01 --format json` reports a misbehaving example the same way as for an ast-grep rule: the examples file, the rule and `example` with its `list` and `index`. A valid example that the rule reports names the first finding in its message, such as `is reported by the rule (missing app/orders/service.py)`.
+
 ## Worked example: a model drafts a rule
 
 A model is asked for a rule from this guideline: "library code must not call print". It drafts the rule and examples, then loops on `june verify --rule NOPRINT --format json` until it exits 0.
@@ -117,5 +149,7 @@ Exit 0. Then it runs `june verify` for all rules, and `june --base main` to see 
 | `no rule has the id X (rules found: ...)` | `--rule` names a rule id that no loaded rule has. |
 | `ast-grep was not found` | Install ast-grep and put it on `PATH`. Not about any rules directory. |
 | `rule X has the key "fix", which june does not use` | Remove the key; put the correction in `message`. |
+| `rule X has a match "..." that ...` | A structure rule's `match` is a repository-root directory path of literal names and whole-segment `{name}` captures. |
+| `rule X has kind "...", which june does not accept` | `kind: structure` is the only `kind` june reads; remove it for an ast-grep rule. |
 
 An explicit rules directory outside the working directory is named as you spelled it. An automatically selected directory outside the working directory is named with its absolute path.
