@@ -178,7 +178,7 @@ func TestViolationsAreSortedAndDistinct(t *testing.T) {
 func TestParseRefusesAMalformedRule(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ name, doc, cause string }{
-		{"no from", "forbid: [app/infra/]\n", "has no from"},
+		{"no from", "forbid: [app/infra/]\n", "has neither from nor match"},
 		{"from that is a list", "from: [app/a.py]\nforbid: [app/b.py]\n", "has a from that is not one path glob"},
 		{"from that is empty", "from: \"\"\nforbid: [app/b.py]\n", "has a from that is not one path glob"},
 		{"neither forbid nor allow", "from: app/**\n", "has neither forbid nor allow"},

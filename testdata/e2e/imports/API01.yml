@@ -1,0 +1,8 @@
+id: API01
+kind: imports
+severity: error
+message: "Import another module only through its package or service.py. Fix: import from app.<module> or app.<module>.service, or export the name there."
+note: A module's package and service.py are its public API - everything else may change without notice.
+match: "app/{module}/"
+public: [__init__.py, service.py]
+ignores: [tests/**, app/main.py, app/core/**]

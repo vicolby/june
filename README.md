@@ -13,6 +13,7 @@ Guidelines written as prose get skimmed, argued over and forgotten. june turns t
 
 - **Code rules.** [ast-grep](https://ast-grep.github.io) patterns judged only on the lines a change touches: no cleanup of untouched code, no baseline file.
 - **Structure rules.** Required, allowed and unexpected files and folders, judged when a change adds, renames or deletes a path under them.
+- **Import rules.** Enforce layers and a module's public API with [import rules](docs/reference.md#import-rules).
 - **Your own rules.** Your team's guidelines as YAML rule files.
 - **Rules are verified.** A rule whose passing and failing examples misbehave is refused.
 - **Same verdict everywhere.** No network, no model: the same input gives the same result locally, in GitHub Actions and in GitLab CI.

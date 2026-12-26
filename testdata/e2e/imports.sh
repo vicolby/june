@@ -4,7 +4,9 @@
 #   imports.sh   verify the rules, then judge changes against main: a service that imports its routes fails in
 #                every spelling, core that imports a module fails, an old violation on an untouched line does not
 #                (--legacy lists it), an opt-out suppresses one finding, and a rename of a file leaves its untouched
-#                imports alone. A src layout needs roots, and a root that is wrong is a notice, never a failure.
+#                imports alone. A module's public API (API01) lets other code import only its package and
+#                service.py, treats sibling modules as outside each other and spares tests, main and core.
+#                A src layout needs roots, and a root that is wrong is a notice, never a failure.
 #
 # JUNE is the binary to run (default: june on PATH).
 set -eu
@@ -38,8 +40,10 @@ mkdir -p "$dir/.june"
 cp -R "$here/imports" "$dir/.june/rules"
 
 # main: two modules, a shared core, and an old module whose service already imports its routes.
-mkdir -p "$dir/app/core" "$dir/app/orders" "$dir/app/payments" "$dir/app/legacy"
+mkdir -p "$dir/app/core" "$dir/app/orders" "$dir/app/payments" "$dir/app/legacy" "$dir/tests"
 : > "$dir/app/__init__.py"
+printf 'from app.orders import routes\n' > "$dir/app/main.py"
+printf 'from app.orders.models import Model\n' > "$dir/tests/test_orders.py"
 : > "$dir/app/core/__init__.py"
 printf 'import sqlite3\n' > "$dir/app/core/db.py"
 for m in orders payments legacy; do
@@ -49,11 +53,12 @@ for m in orders payments legacy; do
 	printf 'from .models import Model\n' > "$dir/app/$m/service.py"
 done
 printf 'from .routes import router\nfrom .models import Model\n\nx = 1\n' > "$dir/app/legacy/service.py"
+printf 'from app.orders.models import Model\nrouter = object()\n' > "$dir/app/legacy/routes.py"
 git -C "$dir" add -A
 git -C "$dir" commit -q -m base
 
 expect_exit 0 verify
-grep -q 'verified 2 rules, 6 examples' "$out" || fail "verify did not count the imports rules and examples"
+grep -q 'verified 3 rules, 12 examples' "$out" || fail "verify did not count the imports rules and examples"
 
 # A service that imports its routes fails, in every spelling, on the first line of the statement.
 git -C "$dir" checkout -q -b routes
@@ -114,6 +119,52 @@ git -C "$dir" branch -f main HEAD
 git -C "$dir" mv app/legacy/helpers.py app/core/helpers.py
 git -C "$dir" commit -q -m move
 expect_exit 0 --base main
+
+# A module's public API: other code imports its package and service.py, nothing else.
+git -C "$dir" checkout -q -f -b api main
+printf 'from . import service\nfrom app.payments import create_payment\nfrom app.payments import service as pay\nfrom app.payments.models import Model\n' > "$dir/app/orders/routes.py"
+printf 'from .models import Model\nfrom app.orders import models, routes as r\n' > "$dir/app/payments/routes.py"
+git -C "$dir" commit -q -a -m api
+expect_exit 1 --base main
+grep -q '^app/orders/routes.py:4:1: API01 imports app/payments/models.py, outside the public API of app/payments/ (__init__.py, service.py)\. Import another module only through its package or service.py\.' "$out" || fail "the import of another module's model was not reported"
+grep -q '^app/payments/routes.py:2:1: API01 imports app/orders/models.py, app/orders/routes.py, outside the public API of app/orders/ (__init__.py, service.py)\.' "$out" || fail "the sibling module was not outside"
+grep -q "note: A module's package and service.py are its public API" "$out" || fail "the note was not printed"
+grep -q '^app/orders/routes.py:[123]:' "$out" && fail "a public import or an import inside the module was reported"
+grep -q '^app/payments/routes.py:1:' "$out" && fail "an import inside the module was reported"
+grep -q 'imports: 6 statements checked' "$out" || fail "the summary did not count the statements"
+
+# Tests, main and the shared core may import anything; they are named in ignores.
+git -C "$dir" checkout -q -f -b ignored main
+printf 'from app.orders.models import Model\nfrom app.payments.models import Model as P\n' > "$dir/tests/test_orders.py"
+printf 'from app.orders.routes import router\nfrom app.payments.routes import router as r\n' > "$dir/app/main.py"
+git -C "$dir" commit -q -a -m ignored
+expect_exit 0 --base main
+grep -q API01 "$out" && fail "an ignored importer was judged"
+
+# The old violation of app/legacy/routes.py stays quiet until its line is edited; --legacy lists it.
+git -C "$dir" checkout -q -f -b oldapi main
+printf 'from app.orders.models import Model\nrouter = 1\n' > "$dir/app/legacy/routes.py"
+git -C "$dir" commit -q -a -m touch
+expect_exit 0 --base main
+grep -q API01 "$out" && fail "an untouched old boundary violation failed the check"
+expect_exit 0 --base main --legacy
+grep -q '^legacy: app/legacy/routes.py:1:1: API01 imports app/orders/models.py, outside the public API of app/orders/' "$out" || fail "--legacy did not list the old boundary violation"
+
+# An opt-out suppresses one finding, and the JSON report names the rule, the statement and the full text.
+git -C "$dir" checkout -q -f -b apioptout main
+printf 'from app.payments.models import Model  # june: ignore[API01] the model is shared on purpose\n' > "$dir/app/orders/routes.py"
+git -C "$dir" commit -q -a -m optout
+expect_exit 0 --base main
+grep -q 'opt-out: the model is shared on purpose' "$out" || fail "the boundary opt-out was not reported"
+git -C "$dir" checkout -q -f -b apijson main
+printf 'from app.payments import models, routes\n' > "$dir/app/orders/routes.py"
+git -C "$dir" commit -q -a -m json
+expect_exit 1 --base main --format json
+jq -e '
+	[.diagnostics[] | select(.kind == "finding")] as $f |
+	($f | length) == 1 and $f[0].rule == "API01" and $f[0].file == "app/orders/routes.py" and $f[0].line == 1 and
+	($f[0].message | startswith("imports app/payments/models.py, app/payments/routes.py, outside the public API of app/payments/ (__init__.py, service.py). "))
+' "$out" > /dev/null || fail "the boundary JSON report is wrong"
 
 # A src layout: absolute imports resolve only under a root, which is configured and never guessed.
 src=$(mktemp -d)

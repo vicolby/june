@@ -1,5 +1,6 @@
-// Package imports evaluates import rules: which files a file may import. A rule names the importing files and the
-// repository paths they must not, or may only, import. ast-grep cannot say where an import points, because that needs the
+// Package imports evaluates import rules: which files a file may import. An edge rule names the importing files and the
+// repository paths they must not, or may only, import. A boundary rule names a unit directory and the entries of it that
+// code outside the unit may import, its public API. ast-grep cannot say where an import points, because that needs the
 // importer's own path, the other files of the repository and Python's lookup order, so june resolves each import
 // statement against the file set and judges the resulting edges.
 //
@@ -24,10 +25,10 @@ import (
 const Kind = "imports"
 
 // Keys are the top-level keys of an imports rule document. The first six are shared with ordinary rules.
-var Keys = []string{"id", "kind", "severity", "message", "note", "url", "from", "forbid", "allow", "ignores", "skip"}
+var Keys = []string{"id", "kind", "severity", "message", "note", "url", "from", "forbid", "allow", "match", "public", "ignores", "skip"}
 
 // Later are keys of the design that this release does not read yet. They are refused by name, never ignored.
-var Later = []string{"match", "public", "among"}
+var Later = []string{"among"}
 
 // The values of the skip key: import statements that are not edges.
 const (
@@ -46,6 +47,12 @@ type Rule struct {
 	allow   []pattern
 	ignores [][]string
 	skip    map[string]bool
+
+	// A boundary rule has a unit and its public entries instead of from, forbid and allow.
+	boundary   bool
+	unit       pattern   // literal names and captures, one segment per directory of the unit
+	public     []pattern // relative to the unit
+	publicText []string  // as written, for the finding
 }
 
 // pattern is a path glob in which a whole segment may be a {name} capture.
@@ -62,6 +69,8 @@ type document struct {
 	From    yaml.Node `yaml:"from"`
 	Forbid  yaml.Node `yaml:"forbid"`
 	Allow   yaml.Node `yaml:"allow"`
+	Match   yaml.Node `yaml:"match"`
+	Public  yaml.Node `yaml:"public"`
 	Ignores yaml.Node `yaml:"ignores"`
 	Skip    yaml.Node `yaml:"skip"`
 }
@@ -73,45 +82,15 @@ func Parse(raw []byte) (*Rule, *Error) {
 		return nil, &Error{"is not a valid imports rule", "keep one YAML mapping with the keys " + strings.Join(Keys, ", ")}
 	}
 	r := &Rule{skip: map[string]bool{}}
-	text, ok := scalar(doc.From)
-	switch {
-	case doc.From.Kind == 0:
-		return nil, &Error{"has no from, so it names no importing files", "set from to a path glob of the importing files, such as app/{module}/service.py"}
-	case !ok || strings.TrimSpace(text) == "":
-		return nil, &Error{"has a from that is not one path glob", "write from as one repository-root path glob, such as app/{module}/service.py or app/core/**"}
-	}
 	var bad *Error
-	if r.from, bad = parsePattern("from", text, nil); bad != nil {
+	if doc.Match.Kind != 0 || doc.Public.Kind != 0 {
+		r.boundary = true
+		bad = r.parseBoundary(doc)
+	} else {
+		bad = r.parseEdges(doc)
+	}
+	if bad != nil {
 		return nil, bad
-	}
-	bound := map[string]bool{}
-	for _, s := range r.from.segs {
-		if s.capture != "" {
-			if bound[s.capture] {
-				return nil, &Error{fmt.Sprintf("has a from %q that captures %s twice", text, s.capture), "capture each name once in from, so a target can refer to it unambiguously"}
-			}
-			bound[s.capture] = true
-		}
-	}
-	for _, list := range []struct {
-		name string
-		node yaml.Node
-		dst  *[]pattern
-	}{{"forbid", doc.Forbid, &r.forbid}, {"allow", doc.Allow, &r.allow}} {
-		entries, bad := entries(list.name, list.node)
-		if bad != nil {
-			return nil, bad
-		}
-		for _, e := range entries {
-			p, bad := parsePattern(list.name+" entry", e, bound)
-			if bad != nil {
-				return nil, bad
-			}
-			*list.dst = append(*list.dst, p)
-		}
-	}
-	if len(r.forbid) == 0 && len(r.allow) == 0 {
-		return nil, &Error{"has neither forbid nor allow, so it judges nothing", "list the targets the importer must not import under forbid, or the only targets it may import under allow"}
 	}
 	list, bad := entries("ignores", doc.Ignores)
 	if bad != nil {
@@ -138,6 +117,138 @@ func Parse(raw []byte) (*Rule, *Error) {
 		r.skip[v] = true
 	}
 	return r, nil
+}
+
+// parseEdges reads the from, forbid and allow of an edge rule.
+func (r *Rule) parseEdges(doc document) *Error {
+	text, ok := scalar(doc.From)
+	switch {
+	case doc.From.Kind == 0:
+		return &Error{"has neither from nor match, so it names no importing files", "set from to a path glob of the importing files, such as app/{module}/service.py, or match to a unit directory with public for its public API"}
+	case !ok || strings.TrimSpace(text) == "":
+		return &Error{"has a from that is not one path glob", "write from as one repository-root path glob, such as app/{module}/service.py or app/core/**"}
+	}
+	var bad *Error
+	if r.from, bad = parsePattern("from", text, nil); bad != nil {
+		return bad
+	}
+	bound := map[string]bool{}
+	for _, s := range r.from.segs {
+		if s.capture != "" {
+			if bound[s.capture] {
+				return &Error{fmt.Sprintf("has a from %q that captures %s twice", text, s.capture), "capture each name once in from, so a target can refer to it unambiguously"}
+			}
+			bound[s.capture] = true
+		}
+	}
+	for _, list := range []struct {
+		name string
+		node yaml.Node
+		dst  *[]pattern
+	}{{"forbid", doc.Forbid, &r.forbid}, {"allow", doc.Allow, &r.allow}} {
+		entries, bad := entries(list.name, list.node)
+		if bad != nil {
+			return bad
+		}
+		for _, e := range entries {
+			p, bad := parsePattern(list.name+" entry", e, bound)
+			if bad != nil {
+				return bad
+			}
+			*list.dst = append(*list.dst, p)
+		}
+	}
+	if len(r.forbid) == 0 && len(r.allow) == 0 {
+		return &Error{"has neither forbid nor allow, so it judges nothing", "list the targets the importer must not import under forbid, or the only targets it may import under allow"}
+	}
+	return nil
+}
+
+// parseBoundary reads the match and public of a boundary rule.
+func (r *Rule) parseBoundary(doc document) *Error {
+	if doc.Match.Kind == 0 {
+		return &Error{"has public but no match, so there is no unit for it to describe", "set match to the unit directory, such as app/{module}/, or remove public"}
+	}
+	var mixed []string
+	for _, k := range []struct {
+		name string
+		node yaml.Node
+	}{{"from", doc.From}, {"forbid", doc.Forbid}, {"allow", doc.Allow}} {
+		if k.node.Kind != 0 {
+			mixed = append(mixed, k.name)
+		}
+	}
+	if len(mixed) > 0 {
+		return &Error{"has match together with " + joinWords(mixed) + ", which is two forms of one rule", "use match with public to name a module's public API, or from with forbid or allow to name the layers, in separate rules"}
+	}
+	if doc.Public.Kind == 0 {
+		return &Error{"has a match but no public, so it judges nothing", "list the entries, relative to the unit, that code outside it may import under public, such as public: [__init__.py, service.py]"}
+	}
+	text, ok := scalar(doc.Match)
+	if !ok || strings.TrimSpace(text) == "" {
+		return &Error{"has a match that is not one directory path", "set match to a repository-root directory path such as app/{module}/"}
+	}
+	var bad *Error
+	if r.unit, bad = parseUnit(text); bad != nil {
+		return bad
+	}
+	list, bad := entries("public", doc.Public)
+	if bad != nil {
+		return bad
+	}
+	for _, e := range list {
+		if strings.ContainsAny(e, "{}") {
+			return &Error{fmt.Sprintf("has a public entry %q with a { or }, but public takes plain globs relative to the unit", e), "write public entries without captures, such as __init__.py, service.py or api/"}
+		}
+		p, bad := parsePattern("public entry", e, map[string]bool{})
+		if bad != nil {
+			return bad
+		}
+		r.public = append(r.public, p)
+		r.publicText = append(r.publicText, e)
+	}
+	return nil
+}
+
+// joinWords joins names as "a", "a and b" or "a, b and c".
+func joinWords(words []string) string {
+	if len(words) < 2 {
+		return strings.Join(words, "")
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
+}
+
+// parseUnit reads the directory of a boundary rule: literal names and whole-segment {name} captures, as in a structure rule.
+func parseUnit(text string) (pattern, *Error) {
+	refuse := func(why string) (pattern, *Error) {
+		return pattern{}, &Error{fmt.Sprintf("has a match %q %s", text, why),
+			"set match to a repository-root directory path of literal names and {name} captures, such as app/{module}/; use ignores for globs"}
+	}
+	if strings.HasPrefix(text, "/") {
+		return refuse("that starts with /, but it is already relative to the repository root")
+	}
+	var p pattern
+	seen := map[string]bool{}
+	for _, s := range strings.Split(strings.TrimSuffix(text, "/"), "/") {
+		switch {
+		case s == "" || s == "." || s == "..":
+			return refuse("that has an empty, . or .. segment")
+		case strings.ContainsAny(s, "*?[]\\"):
+			return refuse("that has a glob character in a segment")
+		case strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") && identRe.MatchString(s[1:len(s)-1]):
+			name := s[1 : len(s)-1]
+			if seen[name] {
+				return refuse("that captures " + name + " twice")
+			}
+			seen[name] = true
+			p.segs = append(p.segs, segment{capture: name})
+		case strings.ContainsAny(s, "{}"):
+			return refuse("with a { or } that is not a whole-segment {name} capture")
+		default:
+			p.segs = append(p.segs, segment{glob: s})
+		}
+	}
+	return p, nil
 }
 
 func scalar(n yaml.Node) (string, bool) {
@@ -182,6 +293,8 @@ func example(name string) string {
 		return "[type_checking, function_local]"
 	case "ignores":
 		return "[tests/**]"
+	case "public":
+		return "[__init__.py, service.py]"
 	}
 	return "[app/infra/]"
 }
@@ -278,9 +391,13 @@ func (r *Rule) ignored(file string) bool {
 	return pathglob.MatchesAnyPrefix(r.ignores, strings.Split(file, "/"))
 }
 
-// Judges reports whether the rule judges the imports of the file: it matches from and no ignores entry spares it.
+// Judges reports whether the rule judges the imports of the file: no ignores entry spares it, and for an edge rule
+// it matches from. A boundary rule considers importers both inside and outside its units.
 // file is a slash-separated path relative to the repository root.
 func (r *Rule) Judges(file string) bool {
+	if r.boundary {
+		return !r.ignored(file)
+	}
 	_, ok := r.from.match(file, map[string]string{}, true)
 	return ok && !r.ignored(file)
 }
@@ -294,8 +411,14 @@ func (r *Rule) Skips(st Statement) bool {
 // does not judge the statement. targets are the repository-root paths the statement resolves to. An import of the file
 // by itself is no edge, and an edge is not judged when its importer or its target is ignored.
 func (r *Rule) Violations(st Statement, targets []string) []string {
-	binds, ok := r.from.match(st.File, map[string]string{}, true)
-	if !ok || r.ignored(st.File) || r.Skips(st) {
+	var binds map[string]string
+	if !r.boundary {
+		var ok bool
+		if binds, ok = r.from.match(st.File, map[string]string{}, true); !ok {
+			return nil
+		}
+	}
+	if r.ignored(st.File) || r.Skips(st) {
 		return nil
 	}
 	var out []string
@@ -303,12 +426,55 @@ func (r *Rule) Violations(st Statement, targets []string) []string {
 		if t == st.File || r.ignored(t) {
 			continue
 		}
-		if r.forbids(t, binds) || len(r.allow) > 0 && !r.allows(t, binds) {
+		if r.boundary && r.crosses(st.File, t) || !r.boundary && (r.forbids(t, binds) || len(r.allow) > 0 && !r.allows(t, binds)) {
 			out = append(out, t)
 		}
 	}
 	sort.Strings(out)
 	return slices.Compact(out)
+}
+
+// unitOf is the unit instance the file belongs to, as its directory without a trailing slash, and the path of the file
+// within it. A file outside every matching unit directory belongs to none.
+func (r *Rule) unitOf(file string) (unit, rel string, ok bool) {
+	segs := strings.Split(file, "/")
+	n := len(r.unit.segs)
+	if len(segs) <= n {
+		return "", "", false
+	}
+	if _, ok := matchSegments(r.unit.segs, segs[:n], map[string]string{}, true); !ok {
+		return "", "", false
+	}
+	return strings.Join(segs[:n], "/"), strings.Join(segs[n:], "/"), true
+}
+
+// crosses reports whether the edge from the importer into the target breaks the boundary: the target is in a unit
+// instance that does not hold the importer, and is not one of the public entries of the unit.
+func (r *Rule) crosses(importer, target string) bool {
+	unit, rel, ok := r.unitOf(target)
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(importer, unit+"/") {
+		return false
+	}
+	return !slices.ContainsFunc(r.public, func(p pattern) bool { _, ok := p.match(rel, nil, false); return ok })
+}
+
+// Reason says why the targets that Violations returned break the rule, such as "outside the public API of
+// app/payments/ (__init__.py, service.py)", or is empty for an edge rule, whose message alone says why.
+func (r *Rule) Reason(targets []string) string {
+	if !r.boundary {
+		return ""
+	}
+	var units []string
+	for _, t := range targets {
+		if unit, _, ok := r.unitOf(t); ok {
+			units = append(units, unit+"/")
+		}
+	}
+	sort.Strings(units)
+	return "outside the public API of " + joinWords(slices.Compact(units)) + " (" + strings.Join(r.publicText, ", ") + ")"
 }
 
 func (r *Rule) forbids(target string, binds map[string]string) bool {
