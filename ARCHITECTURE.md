@@ -8,6 +8,7 @@ It holds the module map and the invariants. Everything else is in the code and i
 ```
 cmd/june -> check -> rules      (load and verify rules, scan files)
                            -> structure (judge directory layout over the file tree)
+                  -> structure          (build the tree and change inputs)
                   -> diag               (render diagnostics)
 ```
 

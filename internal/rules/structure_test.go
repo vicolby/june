@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vicolby/june/internal/rules"
+	"github.com/vicolby/june/internal/structure"
 )
 
 const moduleRule = `id: STRUCT01
@@ -188,13 +189,13 @@ func TestStructureFindingsCarryTheRulesWords(t *testing.T) {
 	if rs == nil {
 		t.Fatal(faults)
 	}
-	got, checked := rs.Structure([]string{"app/a/routes.py", "app/old/routes.py"}, nil, []string{"app/a/routes.py"}, nil, nil)
+	got, checked := rs.Structure(structure.NewTree([]string{"app/a/routes.py", "app/old/routes.py"}, nil), structure.Changes{Added: []string{"app/a/routes.py"}})
 	if checked != 1 || len(got) != 4 {
 		t.Fatalf("checked = %d, findings = %+v, want 1 directory and 4 findings", checked, got)
 	}
 	f := got[0]
 	want := rules.StructureFinding{
-		Path: "app/a", Rule: "STRUCT01", Severity: "error",
+		Path: "app/a", Rule: "STRUCT01", Fails: true,
 		Msg:      "missing app/a/schemas.py. A module has routes.py, schemas.py and service.py. Fix: add the missing file.",
 		Authored: "A module has routes.py, schemas.py and service.py. Fix: add the missing file.\x00app/a/schemas.py",
 		Note:     "Modules are the unit of review.", URL: "https://example.com/layout",

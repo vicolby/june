@@ -97,20 +97,20 @@ func Init(ctx context.Context, env Env, req InitRequest) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	out := Request{Format: diag.Text}
+	out := output{format: diag.Text}
 	provider := req.CI
 	if provider == "" {
 		provider = "github"
 	}
 	if provider != "github" && provider != "gitlab" {
-		return refuse(out, fmt.Sprintf("unknown CI provider %q. Fix: use june init --ci github or june init --ci gitlab", provider)), nil
+		return out.refuse(fmt.Sprintf("unknown CI provider %q. Fix: use june init --ci github or june init --ci gitlab", provider)), nil
 	}
 	root, prefix, err := repoLocation(ctx, env)
 	if err != nil {
-		return settle(ctx, out, err)
+		return out.settle(ctx, err)
 	}
 	if root == "" {
-		return refuse(out, "june init requires a git repository. Fix: run june init inside a git work tree"), nil
+		return out.refuse("june init requires a git repository. Fix: run june init inside a git work tree"), nil
 	}
 	version, pinned := "X.Y.Z", false
 	if m := releaseVersion.FindStringSubmatch(req.Version); m != nil {
@@ -134,14 +134,14 @@ func Init(ctx context.Context, env Env, req InitRequest) (Result, error) {
 	rulesDir := filepath.Join(root, defaultRules)
 	entries, err := rules.RuleFiles(rulesDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return refuse(out, fmt.Sprintf("%s cannot be read (%v). Fix: make the rules directory readable", show(rulesDir), err)), nil
+		return out.refuse(fmt.Sprintf("%s cannot be read (%v). Fix: make the rules directory readable", show(rulesDir), err)), nil
 	}
 	if len(entries) > 0 {
 		fmt.Fprintf(&b, "kept %s (exists)\n", show(rulesDir))
 	} else {
 		made, fault := rules.Scaffold(rulesDir, starterRuleID)
 		if fault != nil {
-			return refuseWith(out, faultDiagnostics(root, []string{rulesDir}, []rules.Fault{*fault})...), nil
+			return out.refuseWith(faultDiagnostics(root, []string{rulesDir}, []rules.Fault{*fault})...), nil
 		}
 		starterCreated = true
 		for _, m := range made {
@@ -165,7 +165,7 @@ func Init(ctx context.Context, env Env, req InitRequest) (Result, error) {
 		case errors.Is(err, fs.ErrExist):
 			fmt.Fprintf(&b, "kept %s (exists)\n", show(p))
 		case err != nil:
-			return refuse(out, fmt.Sprintf("%s cannot be written (%v). Fix: make the directory writable", show(p), err)), nil
+			return out.refuse(fmt.Sprintf("%s cannot be written (%v). Fix: make the directory writable", show(p), err)), nil
 		default:
 			fmt.Fprintf(&b, "created %s\n", show(p))
 		}

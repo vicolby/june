@@ -625,6 +625,7 @@ func TestStructureScopePreservesDirectoryHistory(t *testing.T) {
 						env.Vars = map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"}
 						req.Base = ""
 					case "list":
+						req.Base = ""
 						req.Changed = strings.NewReader("app/helpers/generated.py:" + status + "\napp/helpers/manual/inside.py:added\n")
 					}
 					switch scope {
@@ -1110,9 +1111,11 @@ func TestStructureExcludedAncestorsCannotKeepReplacedDescendants(t *testing.T) {
 					if dir != env.Dir {
 						excluded = "config"
 					}
-					req := check.Request{Base: "main", Exclude: []string{excluded}}
+					req := check.Request{Exclude: []string{excluded}}
 					if mode == "list" {
 						req.Changed = strings.NewReader(list)
+					} else {
+						req.Base = "main"
 					}
 					res, err := check.Change(context.Background(), check.Env{Dir: dir}, req)
 					if err != nil {
