@@ -193,8 +193,9 @@ const (
 var extractionRules = map[string]string{
 	extractFromID:  "rule:\n  pattern: from $MOD import $$$NAMES\n",
 	extractPlainID: "rule:\n  pattern: import $$$NAMES\n",
-	// The block that is the body of an if whose condition is TYPE_CHECKING. The else branch has another parent.
-	extractTypingID: "rule:\n  kind: block\n  inside:\n    kind: if_statement\n    has:\n      field: condition\n      regex: '^(typing\\.)?TYPE_CHECKING$'\n",
+	// The block that is the body of an if or an elif whose condition is TYPE_CHECKING, on its own lines or after the colon. An
+	// else branch has another parent, so it is never marked.
+	extractTypingID: "rule:\n  kind: block\n  inside:\n    any:\n      - kind: if_statement\n      - kind: elif_clause\n    has:\n      field: condition\n      regex: '^(typing\\.)?TYPE_CHECKING$'\n",
 	extractLocalID:  "rule:\n  any:\n    - kind: import_statement\n    - kind: import_from_statement\n  inside:\n    any:\n      - kind: function_definition\n      - kind: class_definition\n    stopBy: end\n",
 	extractCondID:   "rule:\n  any:\n    - kind: import_statement\n    - kind: import_from_statement\n  inside:\n    any:\n      - kind: try_statement\n      - kind: if_statement\n    stopBy: end\n",
 }
