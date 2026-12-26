@@ -69,7 +69,7 @@ type baseChoice struct {
 // would be HEAD itself. resolveBase reports it after the work tree check, so a run outside git still says so.
 var errPushNoBase = refusef("a push event has no pull request base, so the touched lines cannot be found. Fix: pass --base REF (for example --base origin/main) with fetch-depth: 0 on actions/checkout, or run june on pull_request")
 
-// chooseBase picks the base a change is judged against, from the environment alone. README.md documents the
+// chooseBase picks the base a change is judged against, from the environment alone. docs/reference.md documents the
 // order: the first hit wins.
 //
 //  1. --base
@@ -81,7 +81,7 @@ var errPushNoBase = refusef("a push event has no pull request base, so the touch
 //  7. the upstream branch, else the remote default branch (git names it: sourceInfer)
 //
 // Pre-commit's staged diff comes after the merge request base and the config base is skipped under pre-commit,
-// so what the README lists as "staged diff, then config" is the same order.
+// so what the reference lists as "staged diff, then config" is the same order.
 // A GitHub push event reaches step 7 with nothing to infer from and is refused.
 func chooseBase(ci ciContext, req Request, cfg config) (baseChoice, error) {
 	choice, err := chooseNamedBase(ci, req, cfg)

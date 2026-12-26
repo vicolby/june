@@ -22,27 +22,27 @@ Layout: `cmd/june`, `internal/{check,rules,structure,diag,pathglob}`, plus `inte
 
 ## Invariants
 
-- Path exclusions follow the [exclusion contract](README.md#excluding-paths); positional narrowing and project defaults follow [Usage](README.md#usage) and [Config file](README.md#config-file).
+- Path exclusions follow the [exclusion contract](docs/reference.md#excluding-paths); positional narrowing and project defaults follow [Usage](docs/reference.md#usage) and [Config file](docs/reference.md#config-file).
 - Exit codes follow the [compatibility contract](COMPATIBILITY.md#exit-codes-stable).
-- A structure rule judges a directory only when the change added, renamed or deleted a path under it; an edit to a file's content is not a change to structure. Anything else it finds is legacy. A structure finding has no line, so it has no opt-out comment; its rule's `ignores` is the exemption. See the [structure rules contract](README.md#structure-rules).
+- A structure rule judges a directory only when the change added, renamed or deleted a path under it; an edit to a file's content is not a change to structure. Anything else it finds is legacy. A structure finding has no line, so it has no opt-out comment; its rule's `ignores` is the exemption. See the [structure rules contract](docs/reference.md#structure-rules).
 - A touched line is one added or edited in the post-image. With `--ignore-whitespace`, a line whose only change is whitespace (`git diff -w`) is not touched; a line with any other edit still is. Pure deletions, mode changes and pure renames touch nothing. A new file touches every line, including an untracked file in a local run.
 - A match is judged on its first line only, so rules match the smallest wrong node.
-- Source files follow the [source-encoding contract](README.md#source-encoding).
-- Coverage reporting follows the [coverage-notes contract](README.md#coverage-notes).
-- If the touched set is unknowable, the exit is 2, never 0 and never every line. GitHub push base requirements follow the [CI contract](README.md#github-actions).
-- Opt-out syntax, suppression limits and visibility follow the [opt-out contract](README.md#opt-outs).
-- The same input yields the same exit code and the same findings; CI event context is part of that input (see [GitHub Actions](README.md#github-actions)). Output paths follow [Usage](README.md#usage). The summary's base label names the base and where it came from.
+- Source files follow the [source-encoding contract](docs/reference.md#source-encoding).
+- Coverage reporting follows the [coverage-notes contract](docs/reference.md#coverage-notes).
+- If the touched set is unknowable, the exit is 2, never 0 and never every line. GitHub push base requirements follow the [CI contract](docs/reference.md#github-actions).
+- Opt-out syntax, suppression limits and visibility follow the [opt-out contract](docs/reference.md#opt-outs).
+- The same input yields the same exit code and the same findings; CI event context is part of that input (see [GitHub Actions](docs/reference.md#github-actions)). Output paths follow [Usage](docs/reference.md#usage). The summary's base label names the base and where it came from.
 - Output is sorted, with no clock and no ANSI. The safe.directory fix may name the repository path.
 - A rule fault anywhere refuses the whole run, never a partial rule set. An unsupported or unreadable ast-grep version is a rule fault.
 - Nothing is fetched. The check path uses no network, model or clock.
 
 ## Where things are
 
-- Scope inference order: [README.md](README.md#usage). CLI contract: `cmd/june/main.go` (`june --help`).
+- Scope inference order: [reference](docs/reference.md#usage). CLI contract: `cmd/june/main.go` (`june --help`).
 - Output formats: `internal/diag`.
 - Behavior by example: `internal/check/adjudicate_test.go` exercises verdict rules and summaries without git, ast-grep or rendering; the scenario tests in `internal/check` use real git and ast-grep. Rule and output tests live in `internal/rules` and `internal/diag`.
-- ast-grep compatibility and the tested pin: `internal/rules/version.go`, `.ast-grep-version`, and [README.md](README.md#install). Scheduled floor/latest suite runs: `.github/workflows/ast-grep-canary.yml`.
-- Install and release: `install.sh`, `.goreleaser.yaml`, `.github/workflows/release.yml`, and [README.md](README.md#install). GitHub Action: `action.yml` and [usage](README.md#github-actions).
+- ast-grep compatibility and the tested pin: `internal/rules/version.go`, `.ast-grep-version`, and [reference](docs/reference.md#install). Scheduled floor/latest suite runs: `.github/workflows/ast-grep-canary.yml`.
+- Install and release: `install.sh`, `.goreleaser.yaml`, `.github/workflows/release.yml`, and [reference](docs/reference.md#install). GitHub Action: `action.yml` and [usage](docs/reference.md#github-actions).
 
 ## House rules
 

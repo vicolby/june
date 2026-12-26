@@ -1,6 +1,6 @@
 # Writing rules
 
-june runs [ast-grep](https://ast-grep.github.io) rules. Each rule is a YAML file plus examples that june verifies before it judges any code. This page is the authoring loop; the contract for what a verdict means is in the [README](../README.md#rules).
+june runs [ast-grep](https://ast-grep.github.io) rules. Each rule is a YAML file plus examples that june verifies before it judges any code. This page is the authoring loop; the contract for what a verdict means is in the [reference](reference.md#rules).
 
 ## Scaffold
 
@@ -9,9 +9,9 @@ june new MY001                  # writes MY001.yml and rule-tests/MY001-test.yml
 june new --rules rules MY001    # or into another rules directory
 ```
 
-Directory selection follows the [usage](../README.md#usage) and [config](../README.md#config-file) contracts.
+Directory selection follows the [usage](reference.md#usage) and [config](reference.md#config-file) contracts.
 
-The scaffold is a rule that already verifies (it flags `print(...)`): edit the pattern, the message and the examples together. `june new` never overwrites a file, and an id must start with a letter or digit, followed by letters, digits, `-` or `_`. The [reserved namespace](../README.md#rules) applies to scaffold ids too.
+The scaffold is a rule that already verifies (it flags `print(...)`): edit the pattern, the message and the examples together. `june new` never overwrites a file, and an id must start with a letter or digit, followed by letters, digits, `-` or `_`. The [reserved namespace](reference.md#rules) applies to scaffold ids too.
 
 ## Anatomy of a rule
 
@@ -77,7 +77,7 @@ Every rule file is still read, so a broken file anywhere refuses the run, but on
 
 ## Structure rules
 
-A rule about which files and folders exist cannot be an ast-grep rule, because ast-grep reads one file at a time. It is a rule file with `kind: structure`, and june judges it over the file tree. The contract (what a change judges, how findings read, `--legacy`, `--changed-lines`) is in the [README](../README.md#structure-rules); this is the authoring loop.
+A rule about which files and folders exist cannot be an ast-grep rule, because ast-grep reads one file at a time. It is a rule file with `kind: structure`, and june judges it over the file tree. The contract (what a change judges, how findings read, `--legacy`, `--changed-lines`) is in the [reference](reference.md#structure-rules); this is the authoring loop.
 
 ```yaml
 # .june/rules/LAYOUT01.yml

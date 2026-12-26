@@ -10,7 +10,7 @@ import (
 
 const mergeGroupSHA = "0123456789abcdef0123456789abcdef01234567"
 
-// TestChooseBaseFollowsTheDocumentedOrder pins every row of the precedence list in README.md under Usage,
+// TestChooseBaseFollowsTheDocumentedOrder pins every row of the precedence list in docs/reference.md under Usage,
 // and each override of a lower row by a higher one, without git.
 func TestChooseBaseFollowsTheDocumentedOrder(t *testing.T) {
 	t.Parallel()
