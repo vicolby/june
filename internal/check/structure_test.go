@@ -1246,6 +1246,45 @@ func TestStructureUntrackedNestedRepositoryIsAKnownDirectory(t *testing.T) {
 	}
 }
 
+func TestStructureEmbeddedRepositoryIsADirectoryInEveryMode(t *testing.T) {
+	for _, mode := range []string{"untracked", "staged", "committed", "refs", "list"} {
+		t.Run(mode, func(t *testing.T) {
+			env := repo(t, map[string]string{
+				"libs/a.py":                             "x = 1\n",
+				".june/rules/EXTRA.yml":                 "id: EXTRA\nkind: structure\nseverity: error\nmessage: 'Fix: remove it'\nmatch: libs/\nrequire: [a.py]\nextra: error\nallow: [\"*/\"]\n",
+				".june/rules/rule-tests/EXTRA-test.yml": "id: EXTRA\nvalid: [[libs/a.py, libs/sub/x.py]]\ninvalid: [[libs/a.py, libs/b.txt]]\n",
+				".june/rules/NEED.yml":                  "id: NEED\nkind: structure\nseverity: error\nmessage: 'Fix: add it'\nmatch: libs/\nrequire: [sub/]\n",
+				".june/rules/rule-tests/NEED-test.yml":  "id: NEED\nvalid: [[libs/sub/x.py]]\ninvalid: [[libs/a.py]]\n",
+			})
+			sub := filepath.Join(env.Dir, "libs/sub")
+			write(t, filepath.Join(sub, "inner.py"), "x = 1\n")
+			git(t, sub, "init", "-q")
+			git(t, sub, "add", "-A")
+			git(t, sub, "-c", "user.name=june", "-c", "user.email=june@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "inner")
+			req := check.Request{Base: "main"}
+			switch mode {
+			case "staged":
+				git(t, env.Dir, "add", "libs/sub")
+				env.Vars = map[string]string{"PRE_COMMIT": "1"}
+				req.Base = ""
+			case "committed":
+				commit(t, env)
+			case "refs":
+				commit(t, env)
+				env.Vars = map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"}
+				req.Base = ""
+			case "list":
+				commit(t, env)
+				req = check.Request{Changed: strings.NewReader("libs/sub:added\n")}
+			}
+			res, err := check.Change(context.Background(), env, req)
+			if err != nil || res.Exit != 0 || len(res.Diags) != 0 || !strings.Contains(string(res.Out), "structure: 2 directories checked") {
+				t.Errorf("Change = %d, %s, %v, want the embedded repository judged as an allowed, present directory", res.Exit, res.Out, err)
+			}
+		})
+	}
+}
+
 func TestStructureNonGitRootSymlinkIsTraversed(t *testing.T) {
 	env := tree(t, layoutRules)
 	write(t, filepath.Join(env.Dir, "app/orders/routes.py"), "x = 1\n")
@@ -1289,7 +1328,7 @@ func TestContentOnlyCheckDoesNotDiscoverStructureSnapshot(t *testing.T) {
 			t.Errorf("content-only check enumerated the base tree: %v", args)
 		}
 		for _, arg := range args {
-			if arg == "--diff-filter=AD" || arg == "--full-name" {
+			if arg == "--diff-filter=ADT" || arg == "--full-name" {
 				t.Errorf("content-only check ran structure discovery: %v", args)
 			}
 		}

@@ -214,8 +214,8 @@ func parseRequire(text string, bound map[string]bool) (requirement, *Error) {
 	return req, nil
 }
 
-// Changes are the paths a change added or deleted, relative to the repository root. A renamed path is a delete and an add.
-// Paths whose content changed are not changes: structure is about which paths exist.
+// Changes are the paths a change added or deleted, relative to the repository root, with a trailing slash for a directory.
+// A renamed path is a delete and an add. Paths whose content changed are not changes: structure is about which paths exist.
 type Changes struct {
 	Added, Deleted []string
 	InScope        func(string) bool
@@ -387,7 +387,10 @@ func index(t *Tree, c Changes) changed {
 		}
 	}
 	addedPaths, addedBelow := map[string]bool{}, map[string]bool{}
-	added := slices.Clone(c.Added)
+	added := make([]string, len(c.Added))
+	for i, p := range c.Added {
+		added[i] = strings.TrimSuffix(p, "/")
+	}
 	sort.Strings(added)
 	for _, p := range added {
 		addedPaths[p] = true
@@ -405,7 +408,7 @@ func index(t *Tree, c Changes) changed {
 		})
 	}
 	for _, p := range c.Deleted {
-		if c.InScope == nil || c.InScope(p) {
+		if p = strings.TrimSuffix(p, "/"); c.InScope == nil || c.InScope(p) {
 			walk(p, func(q string) { ch.touched[q] = true })
 		}
 	}

@@ -422,3 +422,11 @@ func TestDirectoriesWithoutAListingAreKnownEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestDeletingADirectoryEntryTouchesItsParent(t *testing.T) {
+	r := parse(t, "match: app/\nrequire: [sub/]")
+	fs, checked := r.Check(structure.NewTree([]string{"app/main.py"}, nil), structure.Changes{Deleted: []string{"app/sub/"}})
+	if got := show(fs); checked != 1 || got != "app: missing app/sub/" {
+		t.Errorf("checked = %d, findings = %q, want the deleted directory to fail its touched parent", checked, got)
+	}
+}

@@ -87,20 +87,22 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 		msg := "git could not list the paths of the change (" + gitCause(err) + "). Fix: run " + cause + " to see why"
 		return nil, pathChanges{}, &msg, nil
 	}
-	listing, err := git(ctx, env, "", "ls-tree", "-r", "--name-only", "--full-tree", "-z", r.mergeBase)
+	listing, err := git(ctx, env, "", "ls-tree", "-r", "--full-tree", "-z", r.mergeBase)
 	if err != nil {
 		return refuse("git ls-tree "+r.mergeBase, err)
 	}
 	inBase := map[string]bool{}
-	for _, p := range splitNUL(listing) {
-		inBase[p] = true
+	for _, record := range splitNUL(listing) {
+		if meta, p, ok := strings.Cut(record, "\t"); ok {
+			inBase[gitEntry(strings.Fields(meta)[0], p)] = true
+		}
 	}
 	before := maps.Clone(inBase)
 	args := []string{"diff"}
 	if r.staged {
 		args = append(args, "--cached")
 	}
-	args = append(args, "--name-status", "--diff-filter=AD", "-z", "--no-renames", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", r.mergeBase)
+	args = append(args, "--raw", "--diff-filter=ADT", "-z", "--no-renames", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", r.mergeBase)
 	if r.toRef != "" {
 		args = append(args, r.toRef)
 	}
@@ -110,10 +112,15 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	}
 	var gone, came []string
 	for records := splitNUL(diff); len(records) >= 2; records = records[2:] {
-		if records[0] == "D" {
-			gone = append(gone, records[1])
-		} else {
-			came = append(came, records[1])
+		meta, p := strings.Fields(strings.TrimPrefix(records[0], ":")), records[1]
+		if len(meta) < 5 {
+			continue
+		}
+		if meta[4] != "A" {
+			gone = append(gone, gitEntry(meta[0], p))
+		}
+		if meta[4] != "D" {
+			came = append(came, gitEntry(meta[1], p))
 		}
 	}
 	proven := came
@@ -143,7 +150,7 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	for _, p := range files {
 		after[p] = true
 		if !before[p] {
-			paths.added = append(paths.added, strings.TrimSuffix(p, "/"))
+			paths.added = append(paths.added, p)
 		}
 	}
 	for _, p := range sortedKeys(before) {
@@ -194,7 +201,7 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 		}
 		return refuse("git could not list the files of the tree (" + gitCause(err) + "). Fix: run git ls-files to see why")
 	}
-	listed, err := git(ctx, env, "", "ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--full-name", "--", ":/")
+	listed, err := git(ctx, env, "", "ls-files", "-t", "-s", "-z", "--cached", "--others", "--exclude-standard", "--full-name", "--", ":/")
 	if err != nil {
 		return fail(err)
 	}
@@ -208,9 +215,12 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 	var proven []string
 	for _, record := range splitNUL(listed) {
 		p := record[2:]
+		if meta, name, ok := strings.Cut(p, "\t"); ok && record[0] != '?' {
+			p = gitEntry(strings.Fields(meta)[0], name)
+		}
 		info, excluded, err := lstatWorktree(proj.dir, strings.TrimSuffix(p, "/"), skip)
 		if excluded {
-			if !gone[p] {
+			if !gone[strings.TrimSuffix(p, "/")] {
 				files = append(files, p)
 				if record[0] == '?' {
 					proven = append(proven, p)
@@ -238,6 +248,14 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 	files, removed := reconcileEntries(files, proven)
 	paths.deleted = compact(append(paths.deleted, removed...))
 	return compact(files), nil, nil, nil
+}
+
+// gitEntry spells a path git lists with its mode as a structure entry: a gitlink, a nested repository, is a directory.
+func gitEntry(mode, p string) string {
+	if mode == "160000" {
+		return p + "/"
+	}
+	return p
 }
 
 func reconcileEntries(entries, proven []string) (kept, removed []string) {
