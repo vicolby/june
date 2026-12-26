@@ -105,6 +105,27 @@ func TestEmptyRootsNamesRootsThatHoldNoFile(t *testing.T) {
 	}
 }
 
+func TestElsewhereNamesNoPackageAndNotTheImporterItself(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		files []string
+		st    imports.Statement
+	}{
+		{"a wrapper module named like the standard library", []string{"app/__init__.py", "app/core/__init__.py", "app/core/logging.py"}, plain("app/core/logging.py", "logging")},
+		{"a wrapper module in a namespace package", []string{"proj/celery.py", "proj/tasks.py"}, from("proj/celery.py", "celery", "Celery")},
+		{"a sibling named like a third-party package", []string{"app/__init__.py", "app/core/__init__.py", "app/core/cache.py", "app/core/redis.py"}, plain("app/core/cache.py", "redis")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := imports.NewResolver(c.files, nil).Elsewhere(c.st); got != nil {
+				t.Errorf("Elsewhere = %v, want none", got)
+			}
+		})
+	}
+}
+
 func TestElsewhereNamesTheDirectoryWhereAnUnresolvedImportWouldResolve(t *testing.T) {
 	t.Parallel()
 	src := []string{"src/app/__init__.py", "src/app/core/db.py", "src/app/orders/service.py"}

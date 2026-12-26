@@ -233,6 +233,7 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files []string)
 		if reason != "" {
 			continue
 		}
+		source = bytes.ReplaceAll(source, []byte(suppressionMarker), []byte("ast_grep_ignore"))
 		name, err := stageSource(filepath.Join(scratch, treeDir), at+f, i, source)
 		if err != nil {
 			return nil, errScanSetup
@@ -441,9 +442,9 @@ func readImportsExample(id, list string, n int, node *yaml.Node) (importsExample
 	return ex, nil
 }
 
-// verifyImports checks the examples of an imports rule, one fault per misbehaving example. Each example is staged in a
-// directory of its own and read by the extraction and the resolution a check uses, with the repository root as the only root.
-func (rs *RuleSet) verifyImports(ctx context.Context, e entry) []Fault {
+// verifyImports checks the examples of an imports rule against what runExamples found in them, one fault per
+// misbehaving example. found holds the findings of each example, valid ones first; runErr is why none could be run.
+func verifyImports(e entry, found [][]exampleFinding, runErr error) []Fault {
 	path := filepath.Join(testsDir, e.id+"-test.yml")
 	var faults []Fault
 	fail := func(list string, index int, ex importsExample, problem string) {
@@ -455,19 +456,18 @@ func (rs *RuleSet) verifyImports(ctx context.Context, e entry) []Fault {
 			ExampleIndex: index,
 		})
 	}
+	n := 0
 	for _, list := range []struct {
 		name     string
 		examples []importsExample
 	}{{"valid", e.ix.examples.Valid}, {"invalid", e.ix.examples.Invalid}} {
 		for i, ex := range list.examples {
-			found, err := rs.runExample(ctx, e.ix.rule, ex)
-			if err != nil {
-				if ctx.Err() != nil {
-					return []Fault{{Cause: "the examples were cancelled", Fix: "run june again"}}
-				}
-				fail(list.name, i+1, ex, "cannot be run ("+oneLine(err.Error())+")")
+			if runErr != nil {
+				fail(list.name, i+1, ex, "cannot be run ("+oneLine(runErr.Error())+")")
 				continue
 			}
+			found := found[n]
+			n++
 			switch {
 			case list.name == "valid" && len(found) > 0:
 				fail("valid", i+1, ex, "is reported by the rule ("+found[0].detail()+")")
@@ -510,31 +510,62 @@ func joinPositions(ps []Position) string {
 	return strings.Join(out, ", ")
 }
 
-// runExample stages the example, extracts its statements and judges them with the rule alone, in source order by file.
-func (rs *RuleSet) runExample(ctx context.Context, rule *imports.Rule, ex importsExample) ([]exampleFinding, error) {
+// runExamples stages every example of the imports rules among entries in one tree, each in a directory of its own, and
+// reads them all with one extraction. Each example is then resolved on its own, with its root as the only root, and judged
+// with its rule alone, in source order by file. found[i] holds the findings of each example of entries[i], valid ones first.
+func (rs *RuleSet) runExamples(ctx context.Context, entries []entry) ([][][]exampleFinding, error) {
 	root, err := os.MkdirTemp("", "june-example-")
 	if err != nil {
 		return nil, errors.New("the temporary directory cannot be written")
 	}
 	defer func() { _ = os.RemoveAll(root) }() // Best-effort scratch cleanup cannot change verification.
-	names := ex.names()
-	for _, name := range names {
-		if err := writeFile(filepath.Join(root, filepath.FromSlash(name)), []byte(ex.files[name])); err != nil {
-			return nil, errors.New("the temporary directory cannot be written")
+	examples := func(e entry) []importsExample { return slices.Concat(e.ix.examples.Valid, e.ix.examples.Invalid) }
+	var files []string
+	n := 0
+	for _, e := range entries {
+		if e.ix == nil {
+			continue
 		}
-	}
-	statements, err := rs.extract(ctx, root, "", names)
-	if err != nil {
-		return nil, err
-	}
-	resolver := imports.NewResolver(names, nil)
-	var out []exampleFinding
-	for _, name := range names {
-		for _, st := range statements[name] {
-			if bad := rule.Violations(st, resolver.Resolve(st)); len(bad) > 0 {
-				out = append(out, exampleFinding{Position: Position{File: name, Line: st.Line}, targets: bad})
+		for _, ex := range examples(e) {
+			prefix := strconv.Itoa(n) + "/"
+			n++
+			for _, name := range ex.names() {
+				if err := writeFile(filepath.Join(root, filepath.FromSlash(prefix+name)), []byte(ex.files[name])); err != nil {
+					return nil, errors.New("the temporary directory cannot be written")
+				}
+				files = append(files, prefix+name)
 			}
 		}
 	}
-	return out, nil
+	found := make([][][]exampleFinding, len(entries))
+	if n == 0 {
+		return found, nil
+	}
+	statements, err := rs.extract(ctx, root, "", files)
+	if err != nil {
+		return nil, err
+	}
+	n = 0
+	for i, e := range entries {
+		if e.ix == nil {
+			continue
+		}
+		for _, ex := range examples(e) {
+			prefix := strconv.Itoa(n) + "/"
+			n++
+			names := ex.names()
+			resolver := imports.NewResolver(names, nil)
+			var out []exampleFinding
+			for _, name := range names {
+				for _, st := range statements[prefix+name] {
+					st.File = name
+					if bad := e.ix.rule.Violations(st, resolver.Resolve(st)); len(bad) > 0 {
+						out = append(out, exampleFinding{Position: Position{File: name, Line: st.Line}, targets: bad})
+					}
+				}
+			}
+			found[i] = append(found[i], out)
+		}
+	}
+	return found, nil
 }

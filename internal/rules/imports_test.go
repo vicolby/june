@@ -248,6 +248,23 @@ invalid:
 	}
 }
 
+func TestLoadResolvesEachExampleInItsOwnRepository(t *testing.T) {
+	examples := `id: LAYER01
+valid:
+  - files: {app/orders/service.py: "from .routes import router"}
+invalid:
+  - files:
+      app/orders/routes.py: ""
+      app/orders/service.py: "from .routes import router"
+    reports: [app/orders/service.py:1]
+`
+	files := layerFiles()
+	files["rule-tests/LAYER01-test.yml"] = examples
+	if rs, faults := loadDir(t, files); len(faults) != 0 || rs == nil {
+		t.Errorf("Load = %v, %+v, want the valid example to see no routes.py of the invalid one", rs, faults)
+	}
+}
+
 func TestLoadRuleVerifiesOnlyTheNamedImportsRule(t *testing.T) {
 	files := layerFiles()
 	files["LAYER02.yml"] = strings.NewReplacer("LAYER01", "LAYER02").Replace(layerRule)
@@ -345,6 +362,7 @@ func TestImportsExtractsEveryStatementForm(t *testing.T) {
 		{"an indented statement", "def f():\n    import app.infra.db\n", []string{"2:5"}},
 		{"external imports", "import os\nimport fastapi\nfrom typing import Any\n", nil},
 		{"a statement in a comment or a string", "# import app.infra.db\ns = 'import app.infra.db'\n", nil},
+		{"an ast-grep suppression comment hides nothing", "# ast-grep-ignore\nimport app.infra.db  # ast-grep-ignore\n", []string{"2:1"}},
 		{"an empty file", "", nil},
 		{"a syntax error leaves the rest readable", "def (:\nimport app.infra.db\n", []string{"2:1"}},
 	}

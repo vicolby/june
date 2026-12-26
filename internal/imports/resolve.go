@@ -187,8 +187,9 @@ func (r *Resolver) relativeBase(file string, level int) (string, bool) {
 }
 
 // Elsewhere names the directories, sorted and "." for the repository root, where an absolute import that resolves to
-// nothing would resolve: the directories above the importing file that are not roots. It is what a coverage notice
-// needs to say that a root is missing. An import that resolves, a relative import and an import of an external package have none.
+// nothing would resolve to a file other than the importer: the directories above the importing file that are neither
+// roots nor packages. It is what a coverage notice needs to say that a root is missing. An import that resolves, a
+// relative import and an import of an external package have none.
 func (r *Resolver) Elsewhere(st Statement) []string {
 	if st.From && strings.HasPrefix(st.Module, ".") || len(r.Resolve(st)) > 0 {
 		return nil
@@ -196,7 +197,8 @@ func (r *Resolver) Elsewhere(st Statement) []string {
 	var out []string
 	for dir := path.Dir(st.File); ; dir = path.Dir(dir) {
 		d := cleanRoot(dir)
-		if !slices.Contains(r.roots, d) && len(r.under(d).Resolve(st)) > 0 {
+		hits := slices.DeleteFunc(r.under(d).Resolve(st), func(f string) bool { return f == st.File })
+		if !slices.Contains(r.roots, d) && r.module(d, nil) == "" && len(hits) > 0 {
 			if d == "" {
 				d = "."
 			}

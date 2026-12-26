@@ -426,13 +426,20 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 	}
 	var structural []structureRule
 	var importing []importsRule
-	checker := &RuleSet{bin: bin}
-	for _, e := range entries {
+	found, runErr := (&RuleSet{bin: bin}).runExamples(ctx, entries)
+	if runErr != nil && ctx.Err() != nil {
+		return nil, []Fault{{Cause: "the examples were cancelled", Fix: "run june again"}}
+	}
+	for i, e := range entries {
 		if e.sx != nil {
 			faults = append(faults, verifyStructure(e)...)
 		}
 		if e.ix != nil {
-			faults = append(faults, checker.verifyImports(ctx, e)...)
+			var mine [][]exampleFinding
+			if runErr == nil {
+				mine = found[i]
+			}
+			faults = append(faults, verifyImports(e, mine, runErr)...)
 		}
 	}
 	if len(faults) > 0 {
