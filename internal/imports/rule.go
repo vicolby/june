@@ -229,7 +229,7 @@ func parseUnit(text string) (pattern, *Error) {
 	}
 	var p pattern
 	seen := map[string]bool{}
-	for _, s := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(text, "./"), "/"), "/") {
+	for _, s := range strings.Split(strings.TrimSuffix(text, "/"), "/") {
 		switch {
 		case s == "" || s == "." || s == "..":
 			return refuse("that has an empty, . or .. segment")

@@ -220,6 +220,7 @@ func TestBoundaryRefusesAMalformedRule(t *testing.T) {
 		{"a glob in match", "match: \"app/*/\"\npublic: [__init__.py]\n", "that has a glob character in a segment"},
 		{"a double star in match", "match: \"app/**\"\npublic: [__init__.py]\n", "that has a glob character in a segment"},
 		{"an absolute match", "match: /app/{module}/\npublic: [__init__.py]\n", "that starts with /"},
+		{"a leading dot segment in match", "match: ./app/{module}/\npublic: [__init__.py]\n", "has a match \"./app/{module}/\" that has an empty, . or .. segment"},
 		{"a dot segment in match", "match: app/../{module}/\npublic: [__init__.py]\n", "that has an empty, . or .. segment"},
 		{"a capture in ignores", "match: app/{m}/\npublic: [__init__.py]\nignores: [\"app/{m}/z.py\"]\n", "has an ignores entry"},
 		{"an unknown skip", "match: app/{m}/\npublic: [__init__.py]\nskip: [never]\n", "has a skip value \"never\""},
@@ -242,7 +243,7 @@ func TestParseAcceptsTheBoundaryForm(t *testing.T) {
 	t.Parallel()
 	for _, doc := range []string{
 		api01,
-		"kind: imports\nmatch: ./app/{module}/\npublic: [./__init__.py]\n",
+		"kind: imports\nmatch: app/{module}/\npublic: [./__init__.py]\n",
 		"kind: imports\nmatch: app/orders\npublic: [\"*.py\"]\nskip: [type_checking, function_local, conditional]\n",
 		"kind: imports\nmatch: \"{app}/{module}/\"\npublic: [__init__.py, api/]\n",
 	} {
