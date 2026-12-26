@@ -1313,7 +1313,14 @@ func TestContentOnlyCheckDoesNotDiscoverStructureSnapshot(t *testing.T) {
 	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	astGrep, err := exec.LookPath("ast-grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(astGrep, filepath.Join(bin, "ast-grep")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
 	res := against(t, content, "main")
 	if res.Exit != 1 || !strings.Contains(string(res.Out), "PY012") {
 		t.Fatalf("content check = %d, %s, want the normal content finding", res.Exit, res.Out)
