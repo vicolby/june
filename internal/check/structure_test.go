@@ -1,0 +1,411 @@
+package check_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vicolby/june/internal/check"
+	"github.com/vicolby/june/internal/diag"
+)
+
+const moduleMsg = "A domain module holds routes.py, schemas.py, service.py and a mirrored tests folder. Fix: add the missing entry."
+
+// layoutRules are the structure rules of a fastapi-style service, written beside the fixture Python rules.
+var layoutRules = map[string]string{
+	".june/rules/LAYOUT01.yml": `id: LAYOUT01
+kind: structure
+severity: error
+message: "` + moduleMsg + `"
+note: Every module is laid out the same way.
+match: app/{module}/
+ignores: [app/core]
+require: [routes.py, schemas.py, service.py, "/tests/{module}/"]
+`,
+	".june/rules/rule-tests/LAYOUT01-test.yml": `id: LAYOUT01
+valid:
+  - [app/orders/routes.py, app/orders/schemas.py, app/orders/service.py, tests/orders/test_service.py]
+invalid:
+  - [app/orders/routes.py, app/orders/schemas.py, tests/orders/test_service.py]
+`,
+	".june/rules/LAYOUT02.yml": `id: LAYOUT02
+kind: structure
+severity: warning
+message: "The app folder holds main.py and module folders only. Fix: move the file into a module."
+match: app/
+require: [main.py]
+allow: [__init__.py, "*/"]
+extra: error
+`,
+	".june/rules/rule-tests/LAYOUT02-test.yml": `id: LAYOUT02
+valid:
+  - [app/main.py, app/orders/routes.py]
+invalid:
+  - [app/main.py, app/helpers.py]
+`,
+}
+
+// orders is a complete module with its mirrored tests.
+var orders = map[string]string{
+	"app/main.py": "x = 1\n", "app/orders/routes.py": "x = 1\n", "app/orders/schemas.py": "x = 1\n",
+	"app/orders/service.py": "x = 1\n", "tests/orders/test_service.py": "x = 1\n",
+}
+
+func layout(t *testing.T, more map[string]string) check.Env {
+	t.Helper()
+	files := map[string]string{}
+	for _, m := range []map[string]string{layoutRules, orders, more} {
+		for k, v := range m {
+			files[k] = v
+		}
+	}
+	return repo(t, files)
+}
+
+func remove(t *testing.T, env check.Env, name string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(env.Dir, name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func legacyRequest(base string) check.Request { return check.Request{Base: base, Legacy: true} }
+
+func TestNewModuleMissingAFileFails(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	for _, f := range []string{"routes.py", "schemas.py"} {
+		write(t, filepath.Join(env.Dir, "app/billing", f), "x = 1\n")
+	}
+	write(t, filepath.Join(env.Dir, "tests/billing/test_x.py"), "x = 1\n")
+	commit(t, env)
+	res := against(t, env, "main")
+	expect(t, res, 1, "app/billing:1:1: LAYOUT01 missing app/billing/service.py. "+moduleMsg+"\n  note: Every module is laid out the same way.\n")
+	if got, want := summaryOf(res), "june: 1 error, 0 warnings, 0 opt-outs; checked 3 files, 3 changed lines; structure: 2 directories checked"; !strings.HasPrefix(got, want) {
+		t.Errorf("summary = %q, want it to start with %q", got, want)
+	}
+}
+
+func TestUntouchedOldViolationNeverFails(t *testing.T) {
+	t.Parallel()
+	env := layout(t, map[string]string{"app/old/routes.py": "x = 1\n"}) // an old module missing schemas.py, service.py and its tests
+	write(t, filepath.Join(env.Dir, "app/orders/models.py"), "x = 1\n")
+	commit(t, env)
+	res := against(t, env, "main")
+	expect(t, res, 0, "")
+	if strings.Contains(string(res.Out), "app/old") {
+		t.Errorf("Out mentions the untouched directory:\n%s", res.Out)
+	}
+}
+
+func TestLegacyListsUntouchedDirectoriesAsInformation(t *testing.T) {
+	t.Parallel()
+	env := layout(t, map[string]string{"app/old/routes.py": "x = 1\n"})
+	write(t, filepath.Join(env.Dir, "app/orders/models.py"), "x = 1\n")
+	commit(t, env)
+	res, err := check.Change(context.Background(), env, legacyRequest("main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "legacy: app/old:1:1: LAYOUT01 missing app/old/schemas.py. " + moduleMsg + "\n" +
+		"legacy: app/old:1:1: LAYOUT01 missing app/old/service.py. " + moduleMsg + "\n" +
+		"legacy: app/old:1:1: LAYOUT01 missing tests/old/. " + moduleMsg + "\n"
+	if res.Exit != 0 || !strings.HasPrefix(string(res.Out), want) || !strings.Contains(summaryOf(res), "3 legacy violations listed") {
+		t.Errorf("Exit = %d, Out =\n%s\nwant exit 0, the three legacy lines and their count", res.Exit, res.Out)
+	}
+}
+
+func TestDeletedRequiredFileFails(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	remove(t, env, "app/orders/service.py")
+	commit(t, env)
+	expect(t, against(t, env, "main"), 1, "app/orders:1:1: LAYOUT01 missing app/orders/service.py. "+moduleMsg+"\n  note: Every module is laid out the same way.\n")
+}
+
+func TestDeletingTheMirroredTestsFails(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	remove(t, env, "tests/orders/test_service.py")
+	commit(t, env)
+	expect(t, against(t, env, "main"), 1, "app/orders:1:1: LAYOUT01 missing tests/orders/. "+moduleMsg+"\n  note: Every module is laid out the same way.\n")
+}
+
+func TestEditingARequiredFileTouchesNothing(t *testing.T) {
+	t.Parallel()
+	env := layout(t, map[string]string{"app/old/routes.py": "x = 1\n"})
+	write(t, filepath.Join(env.Dir, "app/old/routes.py"), "x = 2\n")
+	commit(t, env)
+	expect(t, against(t, env, "main"), 0, "")
+}
+
+func TestWholeModuleRemovedIsFine(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	for f := range orders {
+		if strings.HasPrefix(f, "app/orders/") {
+			remove(t, env, f)
+		}
+	}
+	commit(t, env)
+	expect(t, against(t, env, "main"), 0, "") // nothing is left of the module to judge
+}
+
+func TestWarningStructureRuleReportsWithoutFailing(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	write(t, filepath.Join(env.Dir, "app/helpers.py"), "x = 1\n")
+	commit(t, env)
+	res := against(t, env, "main")
+	expect(t, res, 0, "app/helpers.py:1:1: LAYOUT02 unexpected app/helpers.py. The app folder holds main.py and module folders only. Fix: move the file into a module.\n")
+	if !strings.Contains(summaryOf(res), "0 errors, 1 warning,") {
+		t.Errorf("summary = %q, want one warning", summaryOf(res))
+	}
+}
+
+func TestUntrackedAndUnstagedChangesAreJudged(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n") // untracked
+	remove(t, env, "app/orders/schemas.py")                              // deleted in the worktree, not staged
+	res := against(t, env, "main")
+	if res.Exit != 1 {
+		t.Fatalf("Exit = %d, want 1:\n%s", res.Exit, res.Out)
+	}
+	for _, want := range []string{"app/billing:1:1: LAYOUT01 missing app/billing/schemas.py", "app/orders:1:1: LAYOUT01 missing app/orders/schemas.py"} {
+		if !strings.Contains(string(res.Out), want) {
+			t.Errorf("Out lacks %q:\n%s", want, res.Out)
+		}
+	}
+}
+
+func TestStagedChangeIsJudgedOnItsIndex(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n")
+	git(t, env.Dir, "add", "app/billing/routes.py")
+	write(t, filepath.Join(env.Dir, "app/billing/schemas.py"), "x = 1\n") // untracked, so not in the commit
+	res := infer(t, hook(env, nil))
+	if res.Exit != 1 || !strings.Contains(string(res.Out), "missing app/billing/schemas.py") {
+		t.Errorf("Exit = %d, Out =\n%s\nwant the staged module judged without its untracked file", res.Exit, res.Out)
+	}
+}
+
+func TestChangedLinesNamesAddedAndDeletedPaths(t *testing.T) {
+	t.Parallel()
+	env := layout(t, map[string]string{"app/old/routes.py": "x = 1\n"})
+	remove(t, env, "app/orders/service.py")
+	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n")
+	res := change(t, env, "app/orders/service.py:deleted\napp/billing/routes.py:added\napp/billing/routes.py:1\n")
+	if res.Exit != 1 {
+		t.Fatalf("Exit = %d, want 1:\n%s", res.Exit, res.Out)
+	}
+	out := string(res.Out)
+	for _, want := range []string{"app/orders:1:1: LAYOUT01 missing app/orders/service.py", "app/billing:1:1: LAYOUT01 missing app/billing/schemas.py"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Out lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "app/old") {
+		t.Errorf("Out names the untouched directory:\n%s", out)
+	}
+}
+
+func TestChangedLinesWithoutPathStatusesJudgesNoStructure(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	remove(t, env, "app/orders/service.py")
+	expect(t, change(t, env, "app/main.py:1\n"), 0, "")
+}
+
+func TestChangedLinesOutsideGit(t *testing.T) {
+	t.Parallel()
+	env := tree(t, layoutRules)
+	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n")
+	res := change(t, env, "app/billing/routes.py:added\n")
+	if res.Exit != 1 || !strings.Contains(string(res.Out), "app/billing:1:1: LAYOUT01 missing app/billing/schemas.py") {
+		t.Errorf("Exit = %d, Out =\n%s", res.Exit, res.Out)
+	}
+}
+
+func TestChangedLinesRefusesAStatusWithoutAPathInTheRepository(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	res := change(t, env, "../x.py:added\n")
+	if res.Exit != 2 {
+		t.Errorf("Exit = %d, want 2:\n%s", res.Exit, res.Out)
+	}
+}
+
+func TestStructureFindingsFlowThroughEveryFormat(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n")
+	commit(t, env)
+	run := func(f diag.Format) check.Result {
+		res, err := check.Change(context.Background(), env, check.Request{Base: "main", Format: f})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Exit != 1 {
+			t.Fatalf("%s: Exit = %d, want 1:\n%s", f, res.Exit, res.Out)
+		}
+		return res
+	}
+	var doc struct {
+		Diagnostics []struct{ Kind, Severity, File, Rule, Message, Note string }
+	}
+	if err := json.Unmarshal(run(diag.JSON).Out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var first []string
+	for _, d := range doc.Diagnostics {
+		first = append(first, d.Kind+" "+d.Severity+" "+d.File+" "+d.Rule)
+	}
+	if got, want := strings.Join(first, ";"), "finding error app/billing LAYOUT01;finding error app/billing LAYOUT01;finding error app/billing LAYOUT01"; got != want {
+		t.Errorf("json = %q, want %q", got, want)
+	}
+	for f, want := range map[diag.Format]string{
+		diag.GitHub: "::error file=app/billing,line=1,col=1,title=LAYOUT01::missing app/billing/schemas.py.",
+		diag.SARIF:  `"uri": "app/billing"`,
+	} {
+		if out := string(run(f).Out); !strings.Contains(out, want) {
+			t.Errorf("%s output lacks %q:\n%s", f, want, out)
+		}
+	}
+	res := run(diag.GitLab)
+	var report []struct {
+		CheckName   string `json:"check_name"`
+		Fingerprint string
+		Severity    string
+		Location    struct{ Path string }
+	}
+	if len(res.Files) != 1 {
+		t.Fatalf("gitlab files = %v", res.Files)
+	}
+	if err := json.Unmarshal(res.Files[0].Data, &report); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range report {
+		if e.CheckName != "LAYOUT01" || e.Severity != "major" || e.Location.Path != "app/billing" || len(e.Fingerprint) != 64 || seen[e.Fingerprint] {
+			t.Errorf("entry = %+v, want a distinct fingerprint for each of three LAYOUT01 findings on app/billing", e)
+		}
+		seen[e.Fingerprint] = true
+	}
+	if len(report) != 3 {
+		t.Errorf("gitlab report holds %d entries, want 3", len(report))
+	}
+}
+
+func TestStructureFingerprintsSurviveRewordingJunesWords(t *testing.T) {
+	t.Parallel()
+	// The fingerprint hashes the path, the rule id and what a person wrote, so it is the same from any run of the same change.
+	env := layout(t, nil)
+	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n")
+	commit(t, env)
+	a := against(t, env, "main")
+	b := against(t, env, "main")
+	if string(a.Out) != string(b.Out) {
+		t.Errorf("two runs differ:\n%s\n%s", a.Out, b.Out)
+	}
+}
+
+func TestStructureFromASubdirectoryUsesRepositoryRootPaths(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n")
+	commit(t, env)
+	env.Dir = filepath.Join(env.Dir, "app")
+	res, err := check.Change(context.Background(), env, check.Request{Base: "main", Format: diag.GitHub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"::error file=app/billing,", "billing:1:1: LAYOUT01 missing app/billing/schemas.py."} {
+		if !strings.Contains(string(res.Out), want) {
+			t.Errorf("Out lacks %q:\n%s", want, res.Out)
+		}
+	}
+}
+
+func TestStructureHonoursExcludes(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	write(t, filepath.Join(env.Dir, "app/billing/routes.py"), "x = 1\n")
+	commit(t, env)
+	res, err := check.Change(context.Background(), env, check.Request{Base: "main", Exclude: []string{"app/billing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, res, 0, "")
+}
+
+func TestNonStructureRunsAreUnchangedByStructureRules(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	write(t, filepath.Join(env.Dir, "app/orders/routes.py"), "x = 1\n"+old)
+	commit(t, env)
+	expect(t, against(t, env, "main"), 1, "app/orders/routes.py:2:9: "+py012)
+}
+
+func TestVerifyCountsStructureRulesAndExamples(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	res, err := check.Verify(context.Background(), env, check.VerifyRequest{})
+	if err != nil || res.Exit != 0 || !strings.Contains(string(res.Out), "verified 7 rules,") {
+		t.Errorf("Verify = %d, %q, %v, want the five Python and two structure rules", res.Exit, res.Out, err)
+	}
+}
+
+func TestVerifyRefusesStructureExamplesThatMisbehave(t *testing.T) {
+	t.Parallel()
+	env := layout(t, map[string]string{".june/rules/rule-tests/LAYOUT02-test.yml": "id: LAYOUT02\nvalid: [[app/helpers.py]]\ninvalid: [[app/main.py]]\n"})
+	res, err := check.Verify(context.Background(), env, check.VerifyRequest{Format: diag.JSON})
+	if err != nil || res.Exit != 2 {
+		t.Fatalf("Verify = %d, %v, want 2", res.Exit, err)
+	}
+	var doc struct {
+		Diagnostics []struct {
+			Kind, File, Rule string
+			Example          struct {
+				List  string
+				Index int
+			}
+		}
+	}
+	if err := json.Unmarshal(res.Out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	lists := map[string]int{}
+	for _, d := range doc.Diagnostics {
+		if d.File != ".june/rules/rule-tests/LAYOUT02-test.yml" || d.Rule != "LAYOUT02" {
+			t.Errorf("diagnostic = %+v, want the examples file and the rule", d)
+		}
+		lists[d.Example.List] = d.Example.Index
+	}
+	if len(doc.Diagnostics) != 2 || lists["valid"] != 1 || lists["invalid"] != 1 {
+		t.Errorf("diagnostics = %+v, want the valid and the invalid example named", doc.Diagnostics)
+	}
+}
+
+func TestRenamedRequiredFileFails(t *testing.T) {
+	t.Parallel()
+	env := layout(t, nil)
+	git(t, env.Dir, "mv", "app/orders/service.py", "app/orders/svc.py")
+	commit(t, env)
+	res := against(t, env, "main")
+	if res.Exit != 1 || !strings.Contains(string(res.Out), "app/orders:1:1: LAYOUT01 missing app/orders/service.py.") {
+		t.Errorf("Exit = %d, Out =\n%s\nwant the renamed-away file reported missing", res.Exit, res.Out)
+	}
+}
+
+func TestOldExtraEntryDoesNotFailWhenAnotherIsAdded(t *testing.T) {
+	t.Parallel()
+	env := layout(t, map[string]string{"app/utils.py": "x = 1\n"}) // an old stray file in app/
+	write(t, filepath.Join(env.Dir, "app/orders/models.py"), "x = 1\n")
+	commit(t, env)
+	expect(t, against(t, env, "main"), 0, "")
+}

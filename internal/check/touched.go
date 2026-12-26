@@ -71,17 +71,26 @@ const listFix = "write one path:7 or path:7-12 per line, with paths relative to 
 // readTouched parses the supplied list, whose paths are relative to the project root.
 // Lines outside the working directory are left out, as a git change outside it is, but every Python path must still name a file unless excluded or left out by narrowing.
 // The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, *string) {
-	fail := func(format string, a ...any) (touchedSet, *string) {
+func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, pathChanges, *string) {
+	fail := func(format string, a ...any) (touchedSet, pathChanges, *string) {
 		msg := fmt.Sprintf(format, a...)
-		return nil, &msg
+		return nil, pathChanges{}, &msg
 	}
 	set := touchedSet{}
+	var paths pathChanges
 	var named []string
 	sc := bufio.NewScanner(r)
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
 		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if file, status, ok := parseStatusEntry(line); ok {
+			if status == "added" {
+				paths.added = append(paths.added, file)
+			} else {
+				paths.deleted = append(paths.deleted, file)
+			}
 			continue
 		}
 		file, sp, err := parseEntry(line)
@@ -107,7 +116,25 @@ func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, *string
 			return fail("changed-lines names %s, which is not a file in the tree. Fix: regenerate the list from the current tree", f)
 		}
 	}
-	return set, nil
+	return set, paths, nil
+}
+
+// parseStatusEntry reads "path:added" or "path:deleted", which tell structure rules that a path came or went.
+// Such a line has no line number, so parseEntry would refuse it.
+func parseStatusEntry(line string) (file, status string, ok bool) {
+	i := strings.LastIndex(line, ":")
+	if i <= 0 {
+		return "", "", false
+	}
+	status = line[i+1:]
+	if status != "added" && status != "deleted" {
+		return "", "", false
+	}
+	clean, err := cleanEntryPath(line[:i])
+	if err != nil {
+		return "", "", false
+	}
+	return clean, status, true
 }
 
 func parseEntry(line string) (string, span, error) {
@@ -129,11 +156,19 @@ func parseEntry(line string) (string, span, error) {
 		}
 	}
 
-	clean := path.Clean(filepath.ToSlash(file))
-	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", span{}, fmt.Errorf("the path is not inside the repository")
+	clean, err := cleanEntryPath(file)
+	if err != nil {
+		return "", span{}, err
 	}
 	return clean, span{a, b}, nil
+}
+
+func cleanEntryPath(file string) (string, error) {
+	clean := path.Clean(filepath.ToSlash(file))
+	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("the path is not inside the repository")
+	}
+	return clean, nil
 }
 
 func fileExists(dir, rel string) bool {

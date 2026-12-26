@@ -1,0 +1,217 @@
+package check
+
+import (
+	"context"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/vicolby/june/internal/diag"
+	"github.com/vicolby/june/internal/rules"
+)
+
+// pathChanges are the paths a change added or deleted, relative to the repository root. A supplied list names them with
+// "path:added" and "path:deleted"; git reports them itself.
+type pathChanges struct{ added, deleted []string }
+
+// structureVerdict is what the structure rules found in one change.
+type structureVerdict struct {
+	diags           []diag.Diagnostic
+	errs, warns     int
+	legacy, checked int
+}
+
+// judgeStructure evaluates the structure rules over the files that exist after the change and the paths it added or deleted.
+// Only changes below the working directory and outside the excluded paths count, as for every other rule.
+// The returned message is a complete "<cause>. Fix: <instruction>" refusal.
+func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc scope, skip *excluder, rs *rules.RuleSet) (structureVerdict, *string, error) {
+	var v structureVerdict
+	var files []string
+	var paths pathChanges
+	var bad *string
+	var err error
+	if sc.diffs != nil {
+		files, paths, bad, err = gitStructure(ctx, env, *sc.diffs)
+	} else {
+		paths = sc.paths
+		files, bad, err = worktreeFiles(ctx, env, proj)
+	}
+	if bad != nil || err != nil {
+		return v, bad, err
+	}
+	// A path is in scope when it is below the working directory and no exclude or narrowing keeps it out.
+	inScope := func(p string) bool {
+		rel, ok := strings.CutPrefix(p, proj.prefix)
+		return ok && !skip.excluded(rel)
+	}
+	var added, deleted []string
+	for _, p := range paths.added {
+		if inScope(p) {
+			added = append(added, p)
+		}
+	}
+	for _, p := range paths.deleted {
+		if inScope(p) {
+			deleted = append(deleted, p)
+		}
+	}
+	found, checked := rs.Structure(files, added, deleted)
+	v.checked = checked
+	for _, f := range found {
+		d := diag.Diagnostic{
+			File: skip.fromRoot(f.Path), Path: f.Path, Line: 1, Col: 1, Code: f.Rule, Sev: diag.Warning, Kind: diag.Finding,
+			Msg: f.Msg, Authored: f.Authored, Note: f.Note, URL: f.URL,
+		}
+		if f.Legacy {
+			if !req.Legacy || !inScope(f.Path) {
+				continue
+			}
+			d.Kind, d.Note, d.URL = diag.Legacy, "", ""
+			v.legacy++
+		} else if f.Severity == "error" {
+			d.Sev = diag.Error
+			v.errs++
+		} else {
+			v.warns++
+		}
+		v.diags = append(v.diags, d)
+	}
+	return v, nil, nil
+}
+
+// gitStructure reads the files that exist after the change a git run judged, and the paths it added and deleted.
+// The files are the merge base's tree with those paths applied, so they agree with the change by construction:
+// a local run sees the worktree and untracked files, a staged run the index, a ref run the to-ref.
+func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, paths pathChanges, bad *string, err error) {
+	refuse := func(cause string, err error) ([]string, pathChanges, *string, error) {
+		if ctx.Err() != nil {
+			return nil, pathChanges{}, nil, ctx.Err()
+		}
+		msg := "git could not list the paths of the change (" + gitCause(err) + "). Fix: run " + cause + " to see why"
+		return nil, pathChanges{}, &msg, nil
+	}
+	listing, err := git(ctx, env, "", "ls-tree", "-r", "--name-only", "--full-tree", "-z", r.mergeBase)
+	if err != nil {
+		return refuse("git ls-tree "+r.mergeBase, err)
+	}
+	inBase := map[string]bool{}
+	for _, p := range splitNUL(listing) {
+		inBase[p] = true
+	}
+	args := []string{"diff"}
+	if r.staged {
+		args = append(args, "--cached")
+	}
+	args = append(args, "--name-status", "--diff-filter=AD", "-z", "--no-renames", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", r.mergeBase)
+	if r.toRef != "" {
+		args = append(args, r.toRef)
+	}
+	diff, err := git(ctx, env, "", append(args, "--")...)
+	if err != nil {
+		return refuse("git diff "+r.mergeBase, err)
+	}
+	var gone, came []string
+	for records := splitNUL(diff); len(records) >= 2; records = records[2:] {
+		if records[0] == "D" {
+			gone = append(gone, records[1])
+		} else {
+			came = append(came, records[1])
+		}
+	}
+	if !r.staged && r.toRef == "" {
+		untracked, err := git(ctx, env, "", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", "--", ":/")
+		if err != nil {
+			return refuse("git ls-files --others", err)
+		}
+		came = append(came, splitNUL(untracked)...)
+	}
+	// A path that left the index but stayed in the worktree is both deleted and untracked: it did not change.
+	here := map[string]bool{}
+	for _, p := range came {
+		here[p] = true
+	}
+	for _, p := range gone {
+		if !here[p] {
+			paths.deleted = append(paths.deleted, p)
+			delete(inBase, p)
+		}
+	}
+	for _, p := range came {
+		if !inBase[p] {
+			paths.added = append(paths.added, p)
+			inBase[p] = true
+		}
+	}
+	return sortedKeys(inBase), paths, nil, nil
+}
+
+// worktreeFiles lists the files of the project as they are now: tracked and untracked ones that git does not ignore
+// inside a repository, every file outside one.
+func worktreeFiles(ctx context.Context, env Env, proj project) ([]string, *string, error) {
+	refuse := func(msg string) ([]string, *string, error) { return nil, &msg, nil }
+	if !proj.git {
+		var files []string
+		err := filepath.WalkDir(proj.dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(proj.dir, p)
+			if err == nil {
+				files = append(files, filepath.ToSlash(rel))
+			}
+			return err
+		})
+		if err != nil {
+			return refuse("the project tree cannot be listed (" + err.Error() + "). Fix: check its permissions")
+		}
+		return files, nil, nil
+	}
+	fail := func(err error) ([]string, *string, error) {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return refuse("git could not list the files of the tree (" + gitCause(err) + "). Fix: run git ls-files to see why")
+	}
+	listed, err := git(ctx, env, "", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--full-name", "--", ":/")
+	if err != nil {
+		return fail(err)
+	}
+	missing, err := git(ctx, env, "", "ls-files", "-z", "--deleted", "--full-name", "--", ":/")
+	if err != nil {
+		return fail(err)
+	}
+	gone := map[string]bool{}
+	for _, p := range splitNUL(missing) {
+		gone[p] = true
+	}
+	var files []string
+	for _, p := range splitNUL(listed) {
+		if !gone[p] {
+			files = append(files, p)
+		}
+	}
+	return compact(files), nil, nil
+}
+
+func compact(files []string) []string {
+	sort.Strings(files)
+	return slices.Compact(files)
+}
+
+func splitNUL(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == 0 })
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

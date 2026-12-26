@@ -11,7 +11,7 @@ june turns the guideline rules a tool can decide into CI failures that an AI age
 - **Same verdict everywhere.** No network, no model: the same input gives the same result locally, in GitHub Actions and in GitLab CI. See [Promises](#promises).
 - **Rules are verified.** A rule whose passing and failing examples misbehave is refused.
 
-Version 1 checks Python only: files ending in `.py`. `.pyi` stubs and scripts with no extension (even with a Python shebang) are not read.
+Version 1 checks Python only: files ending in `.py`. `.pyi` stubs and scripts with no extension (even with a Python shebang) are not read. [Structure rules](#structure-rules) judge which files and folders exist, whatever the files are.
 
 ## Promises
 
@@ -99,7 +99,7 @@ june --help | -h
 | `--rules DIR` | Rules directory, relative to the working directory; repeatable for checks and `verify`; `new` takes one. Default: `rules` in `.june/config.yml`, else `.june/rules`. |
 | `--ci PROVIDER` | With `june init`: write `github` (default) or `gitlab` CI configuration. |
 | `--base REF` | Judge lines changed since the merge base of `REF` and `HEAD`. Exclusive with `--changed-lines`: giving both exits 2. |
-| `--changed-lines FILE` | Judge lines listed in `FILE`, one `path:7` or `path:7-12` per line; `-` reads stdin. Paths are relative to the repository root, as `git diff --name-only` prints them, wherever june runs; from a subdirectory, entries outside it are not part of the check, but every Python entry that is not excluded and lies under the paths given must name a file at its repository-root path. Outside git they are relative to the working directory. |
+| `--changed-lines FILE` | Judge lines listed in `FILE`, one `path:7` or `path:7-12` per line, and for [structure rules](#structure-rules) `path:added` or `path:deleted`; `-` reads stdin. Paths are relative to the repository root, as `git diff --name-only` prints them, wherever june runs; from a subdirectory, entries outside it are not part of the check, but every Python entry that is not excluded and lies under the paths given must name a file at its repository-root path. Outside git they are relative to the working directory. |
 | `--format FORMAT` | `text`, `json`, `sarif`, `github` or `gitlab`. Default: `github` under GitHub Actions, `gitlab` under GitLab CI, else `text`. `june verify` takes it too. |
 | `--rule ID` | With `june verify`: check the examples of that one rule only. |
 | `--exclude GLOB` | Keep paths out of the check, repeatable. Adds to `exclude` in `.june/config.yml`. |
@@ -143,7 +143,7 @@ Notes and warnings never change the exit code. Coverage notes appear in the summ
 
 ## Rules
 
-june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules and select their directories through [`--rules` or repository defaults](#usage). A run with no rules stops with an error that says to supply rules. Only an error fails the check. Set each rule's severity explicitly, following the [severity contract](COMPATIBILITY.md#rules-layout-stable).
+june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules (and [structure rules](#structure-rules) for layout) and select their directories through [`--rules` or repository defaults](#usage). A run with no rules stops with an error that says to supply rules. Only an error fails the check. Set each rule's severity explicitly, following the [severity contract](COMPATIBILITY.md#rules-layout-stable).
 
 Every rule has `valid` and `invalid` examples in `rule-tests/`. A normal run verifies the rules it loads first; run `june verify --rules DIR` in the CI of a repo that keeps its own rules. To write one, start from `june new RULE` and see [Writing rules](docs/writing-rules.md).
 
@@ -169,6 +169,53 @@ Then run `june verify`. The message must say what to do. Do not use the keys fix
 ```
 
 A human still reviews the rule and its examples: a verified rule matches its examples, not necessarily the guideline. The loop with real output is in [Writing rules](docs/writing-rules.md#worked-example-a-model-drafts-a-rule).
+
+### Structure rules
+
+ast-grep reads one file at a time, so it cannot say that a file or folder must exist. A rule file with `kind: structure` is judged by june itself over the file tree instead, beside the ast-grep rules in the same rules directory. This is for layout: every domain module under `app/` has `routes.py`, `schemas.py` and `service.py`, and a mirrored `tests/<module>/`.
+
+```yaml
+# .june/rules/LAYOUT01.yml
+id: LAYOUT01
+kind: structure
+severity: error
+message: "A module holds routes.py, schemas.py, service.py and tests/<module>/. Fix: add the missing entry."
+note: Optional text printed under each finding.
+match: app/{module}/
+ignores: [app/core]
+require: [routes.py, schemas.py, service.py, "/tests/{module}/"]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `id`, `severity`, `message`, `note`, `url` | As for ast-grep rules: `severity` is `error` or `warning`, `message` is the corrective instruction. |
+| `match` | A directory path relative to the repository root. A segment `{name}` captures one directory name, so `app/{module}/` is every folder directly under `app/`. A segment is a literal or a whole `{name}`; use `ignores` for globs. |
+| `ignores` | Path globs, relative to the repository root, that keep directories out of `match`. A glob that matches a directory also ignores the directories below it. Same glob syntax as [`exclude`](#excluding-paths). |
+| `require` | Files and directories every matched directory must hold. A path is relative to the matched directory; a leading `/` makes it relative to the repository root, so `/tests/{module}/` names a path outside. A trailing `/` requires a directory (it exists when any file is below it). `{name}` fills in a capture of `match`, also inside a segment, as in `test_{module}.py`. |
+| `allow` | Names of other entries a matched directory may hold: one name, `*` as a wildcard, a trailing `/` for a directory (`"*.md"`, `"*/"`). Only with `extra: error`. |
+| `extra` | `error` makes any entry of a matched directory that is neither required nor allowed a violation. Omit it to allow other entries. |
+
+A rule needs `require`, `extra` or both. Keys june does not use are refused by name.
+
+**What a change judges.** A matched directory is checked when the change added, renamed or deleted a path anywhere under it, or under a path it requires, so deleting `tests/orders/` checks `app/orders/` and deleting `app/orders/service.py` checks `app/orders/`. A rename is a delete and an add. Editing a file's content is not a change to structure. A directory the change did not touch never fails, so old violations need no cleanup and no baseline. Inside a checked directory, a missing required path fails, and so does an extra entry, but only an entry the change added: an old extra entry is not the change's to fix. The same holds from any working directory, with `--exclude` and with positional paths: a run from a subdirectory judges the changes below it.
+
+A finding attaches to the matched directory when a required path is missing, one finding for each, and to the added path when an entry is not allowed. It reads `app/orders:1:1: LAYOUT01 missing app/orders/service.py. <message>`: the location is a directory path, line 1, column 1. With [`--legacy`](#usage), the violations the change did not cause are listed as information, and never change the exit code. Findings flow through every `--format`, with a stable [fingerprint](COMPATIBILITY.md#output-formats) over the path, the rule id, the message and the missing or unexpected entry. They count as errors or warnings in the summary, which also says `structure: N directories checked`.
+
+**Examples are lists of paths.** The sidecar `rule-tests/LAYOUT01-test.yml` has the same `id`, `valid` and `invalid` as for any rule, but each example is a list of file paths forming a virtual tree in which every path is new:
+
+```yaml
+id: LAYOUT01
+valid:
+  - [app/orders/routes.py, app/orders/schemas.py, app/orders/service.py, tests/orders/test_service.py]
+invalid:
+  - [app/orders/routes.py, app/orders/schemas.py, tests/orders/test_service.py]
+```
+
+`june verify` evaluates them without ast-grep and refuses a rule whose examples misbehave, with the same diagnostics (`example` list and index in JSON). Rule ids share one namespace with ast-grep rules.
+
+A structure finding has no line, so it has no [opt-out](#opt-outs) comment: exempt a directory with `ignores`.
+
+**Supplying the change.** With `--base`, git tells june which paths were added and deleted, with the worktree, staged and pre-commit scopes as for any rule. `--changed-lines` cannot say that a path went away, so besides `path:7` it accepts `path:added` and `path:deleted` lines, one per path, for structure rules. A list without them judges no structure. The files that exist are read from the working tree, so run june on the tree the list describes.
 
 ### Config file
 

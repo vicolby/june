@@ -24,7 +24,7 @@ A change-check verdict carries this summary. It closes the text, GitHub and GitL
 june: <N> error[s], <N> warning[s], <N> opt-out[s]; checked <N> file[s], <N> changed line[s][; <details>]
 ```
 
-The prefix up to `changed line[s]` and the order of its fields are stable, so a script can read the counts. Details can include coverage notes, `base <label> (<source>)`, excluded-file counts and legacy counts. The base detail appears only for Git-derived scope; `--changed-lines` omits it. Details are for people: their wording can change in any minor release, and a script must not match on them. Verification has a different summary, described in [Writing rules](docs/writing-rules.md#verify-one-rule).
+The prefix up to `changed line[s]` and the order of its fields are stable, so a script can read the counts. Details can include coverage notes, `base <label> (<source>)`, excluded-file counts, legacy counts and the number of structure directories checked. The base detail appears only for Git-derived scope; `--changed-lines` omits it. Details are for people: their wording can change in any minor release, and a script must not match on them. Verification has a different summary, described in [Writing rules](docs/writing-rules.md#verify-one-rule).
 
 Rule and scope refusals omit the summary and may report multiple failures. Text failure lines read `june: error: <cause>. Fix: <instruction>`; JSON and SARIF encode failures in their documents. CLI failures, including bad usage and report-write errors, print text to stderr regardless of format. A report-write error can follow an already rendered summary.
 
@@ -83,12 +83,21 @@ The action, hook and install script are versioned with june, and their other con
 
 ## Rules layout (Stable)
 
-- `.june/rules/*.yml` or `*.yaml`: one ast-grep rule per file directly in the directory, `language: python`. The filename need not match the rule id. `--rules DIR` replaces the directory and may repeat.
+- `.june/rules/*.yml` or `*.yaml`: one ast-grep rule per file directly in the directory, `language: python`, or one [structure rule](#structure-rules-not-stable) (`kind: structure`). The filename need not match the rule id. `--rules DIR` replaces the directory and may repeat.
 - `.june/rules/rule-tests/<id>-test.yml`: one YAML document with the rule's exact `id` and non-empty `valid` and `invalid` lists of source snippets. Examples are checked before any verdict; see [Writing rules](docs/writing-rules.md#anatomy-of-a-rule).
 - `.june/rules/utils/*.yml` or `*.yaml`: shared utility rules, used with `matches`.
 - `.june/config.yml`: optional `rules`, `base` and `exclude` defaults, resolved from the repository root, following the [config file](README.md#config-file) and the [exclusion contract](README.md#excluding-paths). Unknown keys are refused, and so is `.june/config.yaml`: the file is only ever `config.yml`, and the refusal says to rename it. `june init [--ci github|gitlab]` writes the starter layout and one CI snippet, create-only; see [Setting up](README.md#setting-up). Positional paths (`june [paths]`) narrow a check to files and directories relative to the working directory, spelled as the repository spells them.
 
 The supported rule keys (`usedKeys`) and example fields (`exampleDoc`) are defined in [internal/rules/rules.go](internal/rules/rules.go). Their names and meanings are stable. Every rule other than a utility rule must set `severity` to `error` (fails the check) or `warning` (reports only); a missing value, `info`, `hint`, `off` or any other value is refused at load and verify time, naming the rule. Rule keys june does not use are refused by name; support for additional keys can be added in a minor release. With the same ast-grep version, a rule set that verifies keeps verifying within a major version.
+
+## Structure rules (not Stable)
+
+A rule file with `kind: structure` is judged by june itself over the file tree; its keys, examples and behavior are described in the [README](README.md#structure-rules). This kind is new and is not Stable: its schema (`match`, `ignores`, `require`, `allow`, `extra`), the `path:added` and `path:deleted` lines of `--changed-lines`, and the wording of its findings can change in any release before 1.0, and the release notes name the change. What already holds, because it is the contract of every rule:
+
+- `id`, `severity`, `message`, `note` and `url` mean what they mean for an ast-grep rule, and the id namespace is shared.
+- A finding is a `finding` in JSON with `rule` and a `file` that is the path of a directory (the matched directory when a required path is missing) or of an added path; `line` and `column` are `1`. It is an annotation, a SARIF result and a GitLab Code Quality entry like any finding, and its fingerprint hashes the repository-root path, the rule id and the text a person wrote: the rule's message and the missing or unexpected path. It does not hash june's own words.
+- A directory the change did not touch, and an entry the change did not add, never fail and never change the exit code: they are listed only with `--legacy`.
+- An example is a list of paths, and a rule whose examples misbehave is refused, with the same `example` field in the JSON diagnostics.
 
 ## Rule ids (Stable)
 

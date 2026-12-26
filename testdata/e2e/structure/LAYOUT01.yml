@@ -1,0 +1,6 @@
+id: LAYOUT01
+kind: structure
+severity: error
+message: "A domain module holds routes.py, schemas.py, service.py and a mirrored tests/<module>/ folder. Fix: add the missing entry."
+match: app/{module}/
+require: [routes.py, schemas.py, service.py, "/tests/{module}/"]

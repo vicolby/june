@@ -1,0 +1,263 @@
+package structure_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/vicolby/june/internal/structure"
+)
+
+func parse(t *testing.T, doc string) *structure.Rule {
+	t.Helper()
+	r, bad := structure.Parse([]byte(strings.TrimSpace(doc)))
+	if bad != nil {
+		t.Fatalf("Parse: %s. Fix: %s", bad.Cause, bad.Fix)
+	}
+	return r
+}
+
+const module = `
+match: app/{module}/
+require: [routes.py, schemas.py, service.py, "/tests/{module}/"]
+`
+
+// show renders findings one per line, so a test reads as the verdict it expects.
+func show(fs []structure.Finding) string {
+	var lines []string
+	for _, f := range fs {
+		l := f.Path + ": "
+		switch {
+		case f.Missing != "":
+			l += "missing " + f.Missing
+		default:
+			l += "unexpected " + f.Unexpected
+		}
+		if f.Legacy {
+			l += " (legacy)"
+		}
+		lines = append(lines, l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func check(t *testing.T, r *structure.Rule, files []string, added, deleted []string) string {
+	t.Helper()
+	fs, _ := r.Check(structure.NewTree(files), structure.Changes{Added: added, Deleted: deleted})
+	return show(fs)
+}
+
+func TestNewModuleMissingARequiredFileIsReportedOnTheDirectory(t *testing.T) {
+	r := parse(t, module)
+	files := []string{"app/orders/routes.py", "app/orders/schemas.py", "tests/orders/test_x.py"}
+	got := check(t, r, files, []string{"app/orders/routes.py", "app/orders/schemas.py"}, nil)
+	if want := "app/orders: missing app/orders/service.py"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestUntouchedDirectoryIsOnlyLegacy(t *testing.T) {
+	r := parse(t, module)
+	files := []string{"app/old/routes.py", "app/new/routes.py", "app/new/schemas.py", "app/new/service.py", "tests/new/t.py"}
+	got := check(t, r, files, []string{"app/new/routes.py"}, nil)
+	want := "app/old: missing app/old/schemas.py (legacy)\n" +
+		"app/old: missing app/old/service.py (legacy)\n" +
+		"app/old: missing tests/old/ (legacy)"
+	if got != want {
+		t.Errorf("findings =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestDeletedRequiredFileTouchesTheDirectory(t *testing.T) {
+	r := parse(t, module)
+	files := []string{"app/orders/routes.py", "app/orders/schemas.py", "tests/orders/t.py"}
+	got := check(t, r, files, nil, []string{"app/orders/service.py"})
+	if want := "app/orders: missing app/orders/service.py"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestDeletingARequiredPathOutsideTheDirectoryTouchesIt(t *testing.T) {
+	r := parse(t, module)
+	files := []string{"app/orders/routes.py", "app/orders/schemas.py", "app/orders/service.py"}
+	got := check(t, r, files, nil, []string{"tests/orders/t.py"})
+	if want := "app/orders: missing tests/orders/"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestWithoutAddedOrDeletedPathsNothingIsTouched(t *testing.T) {
+	r := parse(t, module)
+	fs, checked := r.Check(structure.NewTree([]string{"app/old/routes.py"}), structure.Changes{})
+	if checked != 0 || len(fs) == 0 {
+		t.Fatalf("checked = %d, findings = %d, want 0 checked and the old violations", checked, len(fs))
+	}
+	for _, f := range fs {
+		if !f.Legacy {
+			t.Errorf("%s is not legacy, but nothing changed", f.Detail())
+		}
+	}
+}
+
+func TestRemovingAWholeDirectoryReportsNothingForIt(t *testing.T) {
+	r := parse(t, module)
+	got := check(t, r, []string{"app/other/x.py"}, nil, []string{"app/orders/routes.py", "app/orders/schemas.py", "app/orders/service.py"})
+	if strings.Contains(got, "app/orders") {
+		t.Errorf("findings = %q, want none for the removed directory", got)
+	}
+}
+
+const root = `
+match: app/
+require: [main.py]
+allow: [__init__.py, "*/", "*.md"]
+extra: error
+`
+
+func TestExtraIsReportedOnTheAddedPath(t *testing.T) {
+	r := parse(t, root)
+	files := []string{"app/main.py", "app/__init__.py", "app/orders/routes.py", "app/helpers.py", "app/README.md"}
+	got := check(t, r, files, []string{"app/helpers.py"}, nil)
+	if want := "app/helpers.py: unexpected app/helpers.py"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestOldExtraInATouchedDirectoryIsLegacy(t *testing.T) {
+	r := parse(t, root)
+	files := []string{"app/main.py", "app/utils.py", "app/orders/routes.py"}
+	got := check(t, r, files, []string{"app/orders/routes.py"}, nil)
+	if want := "app/utils.py: unexpected app/utils.py (legacy)"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestExtraDirectoryIsReportedOnItsFirstAddedPath(t *testing.T) {
+	r := parse(t, `
+match: app/{module}/
+require: [service.py]
+allow: ["*.py"]
+extra: error
+`)
+	files := []string{"app/orders/service.py", "app/orders/helpers/b.py", "app/orders/helpers/a.py"}
+	got := check(t, r, files, []string{"app/orders/helpers/b.py", "app/orders/helpers/a.py"}, nil)
+	if want := "app/orders/helpers/a.py: unexpected app/orders/helpers/"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestRequiredDirectoryEntryIsNeverExtra(t *testing.T) {
+	r := parse(t, `
+match: app/{module}/
+require: [service.py, schemas/]
+extra: error
+`)
+	files := []string{"app/orders/service.py", "app/orders/schemas/a.py"}
+	if got := check(t, r, files, files, nil); got != "" {
+		t.Errorf("findings = %q, want none", got)
+	}
+}
+
+func TestAllowedNamesMustMatchTheKindOfEntry(t *testing.T) {
+	r := parse(t, `
+match: app/
+allow: ["*.py"]
+extra: error
+`)
+	files := []string{"app/a.py", "app/pkg/b.py"}
+	if got, want := check(t, r, files, files, nil), "app/pkg/b.py: unexpected app/pkg/"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestIgnoresExcludeDirectoriesFromMatch(t *testing.T) {
+	r := parse(t, `
+match: app/{module}/
+ignores: [app/core, "app/**/internal"]
+require: [service.py]
+`)
+	files := []string{"app/core/x.py", "app/core/deep/y.py", "app/orders/internal/z.py", "app/orders/service.py"}
+	if got := check(t, r, files, files, nil); got != "" {
+		t.Errorf("findings = %q, want none", got)
+	}
+}
+
+func TestCapturesCanBeUsedInsideASegment(t *testing.T) {
+	r := parse(t, `
+match: app/{module}/
+require: ["/tests/{module}/test_{module}.py"]
+`)
+	files := []string{"app/orders/x.py", "tests/orders/test_orders.py", "app/users/x.py", "tests/users/test_user.py"}
+	if got, want := check(t, r, files, files, nil), "app/users: missing tests/users/test_users.py"; got != want {
+		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestRequiredFileIsNotSatisfiedByADirectoryAndTheOtherWayAround(t *testing.T) {
+	r := parse(t, `
+match: app/{module}/
+require: [service.py, schemas/]
+`)
+	files := []string{"app/a/service.py/x", "app/a/schemas"}
+	got := check(t, r, files, files, nil)
+	if !strings.Contains(got, "missing app/a/service.py") || !strings.Contains(got, "missing app/a/schemas/") {
+		t.Errorf("findings = %q, want both missing", got)
+	}
+}
+
+func TestCheckedCountsTouchedDirectoriesOnly(t *testing.T) {
+	r := parse(t, module)
+	files := []string{"app/a/routes.py", "app/b/routes.py"}
+	_, checked := r.Check(structure.NewTree(files), structure.Changes{Added: []string{"app/a/routes.py"}})
+	if checked != 1 {
+		t.Errorf("checked = %d, want 1", checked)
+	}
+}
+
+func TestVerifyNamesTheMisbehavingExamples(t *testing.T) {
+	r := parse(t, module)
+	ok := []string{"app/a/routes.py", "app/a/schemas.py", "app/a/service.py", "tests/a/t.py"}
+	bad := []string{"app/a/routes.py"}
+	got := r.Verify([][]string{ok, bad}, [][]string{bad, ok})
+	var lines []string
+	for _, m := range got {
+		lines = append(lines, fmt.Sprintf("%s #%d reported=%v", m.List, m.Index, m.Reported))
+	}
+	want := "valid #2 reported=true\ninvalid #2 reported=false"
+	if strings.Join(lines, "\n") != want {
+		t.Errorf("misbehaving =\n%s\nwant\n%s", strings.Join(lines, "\n"), want)
+	}
+	if !strings.Contains(got[0].Detail, "missing app/a/schemas.py") {
+		t.Errorf("Detail = %q, want the first finding", got[0].Detail)
+	}
+}
+
+func TestParseRefusals(t *testing.T) {
+	for _, c := range []struct{ name, doc, cause string }{
+		{"no match", "require: [a.py]", "match"},
+		{"match not a string", "match: [a]\nrequire: [a.py]", "match"},
+		{"absolute match", "match: /app/\nrequire: [a.py]", "match"},
+		{"dotdot match", "match: app/../x/\nrequire: [a.py]", "match"},
+		{"glob in match", "match: app/*/\nrequire: [a.py]", "match"},
+		{"partial capture in match", "match: app/{m}_api/\nrequire: [a.py]", "match"},
+		{"repeated capture", "match: app/{m}/{m}/\nrequire: [a.py]", "match"},
+		{"nothing to enforce", "match: app/", "require or extra"},
+		{"allow without extra", "match: app/\nrequire: [a.py]\nallow: [b.py]", "allow"},
+		{"extra other than error", "match: app/\nextra: warning", "extra"},
+		{"unbound capture", "match: app/{m}/\nrequire: ['{x}.py']", "capture"},
+		{"escaping require", "match: app/\nrequire: ['../x.py']", "require"},
+		{"nested allow", "match: app/\nrequire: [a.py]\nallow: ['a/b.py']\nextra: error", "allow"},
+		{"bad ignore glob", "match: app/\nrequire: [a.py]\nignores: ['[']", "ignores"},
+		{"require not a list", "match: app/\nrequire: a.py", "require"},
+		{"empty require entry", "match: app/\nrequire: ['']", "require"},
+	} {
+		_, bad := structure.Parse([]byte(c.doc))
+		if bad == nil {
+			t.Errorf("%s: accepted", c.name)
+			continue
+		}
+		if !strings.Contains(bad.Cause, c.cause) || bad.Fix == "" {
+			t.Errorf("%s: cause = %q, fix = %q, want cause naming %q and a fix", c.name, bad.Cause, bad.Fix, c.cause)
+		}
+	}
+}

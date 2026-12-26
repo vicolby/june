@@ -1,0 +1,6 @@
+id: LAYOUT01
+valid:
+  - [app/orders/routes.py, app/orders/schemas.py, app/orders/service.py, tests/orders/test_service.py]
+invalid:
+  - [app/orders/routes.py, app/orders/schemas.py, tests/orders/test_service.py]
+  - [app/orders/routes.py, app/orders/schemas.py, app/orders/service.py]

@@ -138,10 +138,20 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	}
 
 	var ds []diag.Diagnostic
+	var st structureVerdict
+	if rs.HasStructure() {
+		var bad *string
+		if st, bad, err = judgeStructure(ctx, env, proj, req, sc, skip, rs); err != nil {
+			return Result{}, err
+		} else if bad != nil {
+			return refuse(req, *bad), nil
+		}
+		ds = append(ds, st.diags...)
+	}
 	// A file that cannot be read as text is left out loudly: a warning naming it, and a count in the summary.
 	// Scan reports the slash-separated path it was given, already relative to the working directory.
 	skipped := map[string]bool{}
-	var errs, warns, optOutCount int
+	errs, warns, optOutCount := st.errs, st.warns, 0
 	for _, s := range scanned.Skipped {
 		skipped[s.File] = true
 		warns++
@@ -149,6 +159,9 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 			Msg: "file not scanned: " + s.Reason + ". Fix: add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8"})
 	}
 	exit := 0
+	if st.errs > 0 {
+		exit = 1
+	}
 	type site struct {
 		file string
 		line int
@@ -157,7 +170,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	optedOut := map[site]bool{}
 	found := map[site]int{}         // matches per line and rule: an opt-out covers a line with exactly one
 	legacyOptOut := map[site]bool{} // valid opt-outs on untouched lines hide their legacy match, silently
-	var legacy int
+	legacy := st.legacy
 	for _, m := range scanned.Matches {
 		found[site{m.File, m.Line, m.Rule}]++
 	}
@@ -263,7 +276,9 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	}
 	// With any file excluded the count below says why nothing may have been checked. The accounting of what else was
 	// left out (narrowing, the working directory, deletions, non-regular paths) is not complete enough to claim more.
-	if len(files) == 0 && excluded == 0 {
+	if st.checked > 0 {
+		sum += "; structure: " + checkedDirs(st.checked) + " checked"
+	} else if len(files) == 0 && excluded == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
 	}
 	if sc.base != "" {
@@ -437,6 +452,13 @@ func summary(errs, warns, optOuts, files, lines int) string {
 		count(files, "file"), count(lines, "changed line"))
 }
 
+func checkedDirs(n int) string {
+	if n == 1 {
+		return "1 directory"
+	}
+	return fmt.Sprintf("%d directories", n)
+}
+
 func count(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
@@ -478,10 +500,11 @@ func findTouched(ctx context.Context, env Env, req Request, proj project, skip *
 		return nil, scope{}, &msg, nil
 	}
 	var touched touchedSet
+	var paths pathChanges
 	var bad *string
 	read := make(chan struct{})
 	go func() {
-		touched, bad = readTouched(proj, req.Changed, skip)
+		touched, paths, bad = readTouched(proj, req.Changed, skip)
 		close(read)
 	}()
 	select {
@@ -492,7 +515,7 @@ func findTouched(ctx context.Context, env Env, req Request, proj project, skip *
 	if err := ctx.Err(); err != nil {
 		return nil, scope{}, nil, err
 	}
-	return touched, scope{}, bad, nil
+	return touched, scope{paths: paths}, bad, nil
 }
 
 // gitlab reports whether the run is a GitLab CI job.
@@ -544,7 +567,7 @@ func render(req Request, exit int, ds []diag.Diagnostic, summary string) Result 
 	if req.root != "" {
 		shown = make([]diag.Diagnostic, len(ds))
 		for i, d := range ds {
-			if d.File != "" {
+			if d.File != "" && d.Path == "" {
 				d.Path = req.root + d.File
 			}
 			shown[i] = d

@@ -26,6 +26,18 @@ type scope struct {
 	// notRegular counts changed .py paths june left out because they are not regular files.
 	notRegular int
 	notPresent int
+	// diffs says which trees a git run compared, so structure rules can read the paths it added and deleted. Nil for a supplied list.
+	diffs *gitRange
+	// paths are the added and deleted paths a supplied list names, for structure rules.
+	paths pathChanges
+}
+
+// gitRange is the change a git run judged: the merge base, and whether the other side is the index or a commit
+// instead of the worktree.
+type gitRange struct {
+	mergeBase string
+	staged    bool
+	toRef     string
 }
 
 // fullDepth is the fix for a GitLab clone too shallow to hold the merge request diff base.
@@ -490,6 +502,7 @@ func gitTouched(ctx context.Context, env Env, base, source string, ignoreSpace b
 		return nil, scope{}, nil, err
 	}
 	sc.scanDir = scanDir
+	sc.diffs = &gitRange{mergeBase: strings.TrimSpace(mb), staged: staged, toRef: toRef}
 	keepScan = true
 	return set, sc, nil, nil
 }

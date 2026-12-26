@@ -72,7 +72,7 @@ Flags must precede paths. A first argument made of lowercase letters and dashes 
 
 flags:
   --base REF            judge lines changed since the merge base of REF and HEAD
-  --changed-lines FILE  file of touched lines, path:7 or path:7-12 per line; - reads stdin
+  --changed-lines FILE  file of touched lines, path:7 or path:7-12 per line, and path:added or path:deleted for structure rules; - reads stdin
   --exclude GLOB        keep paths out of the check, repeatable; adds to exclude in .june/config.yml
   --format FORMAT       text, json, sarif, github or gitlab (default: github under GitHub Actions, gitlab under GitLab CI, else text); verify takes it too
   --rule ID             with verify: check the examples of one rule only
