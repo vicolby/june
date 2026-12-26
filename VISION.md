@@ -8,8 +8,9 @@ It owns deterministic enforcement of guideline rules on the code and files a cha
 Every rule that can be decided from a single file's syntax tree belongs in june, and the skill keeps only judgment, taste, and design guidance.
 A rule is never maintained twice, once as prose and once as code.
 The check never reads guideline prose and never judges what a rule means.
-A rule that needs the import graph or the contents of more than one file stays in the skill or in the tool built for it.
-A rule about which files and folders exist is the one cross-file exception: ast-grep cannot see it, so june evaluates it itself over the file tree, as a structure rule.
+A rule that needs the import graph or the contents of more than one file stays in the skill or in the tool built for it, with two cross-file exceptions that june judges itself.
+A rule about which files and folders exist: ast-grep cannot see it, so june evaluates it itself over the file tree, as a structure rule.
+A rule about which file may import which: ast-grep cannot say where an import points, so june extracts import statements with ast-grep, resolves them against the repository file tree itself, and judges only the edges on touched statement lines, as an import rule.
 
 ## Existing code never excuses a new violation
 Agents imitate the code in front of them, so legacy violations teach new ones.
@@ -42,7 +43,7 @@ june owns rules directly, never as configuration for another linter; see the [ru
 ## Scope
 june is not a linter engine, not a replacement for ruff or mypy, and not a rule marketplace.
 The check path has no model.
-Version 1 checks Python only; structure rules judge the paths of any file.
+Version 1 checks Python only; structure rules judge the paths of any file, and import rules read the repository file set to resolve Python imports.
 june ships no rules: the user supplies their own.
 It ships through Homebrew, with ast-grep as a dependency.
 It also ships as release binaries for darwin and linux, with ast-grep installed separately.
