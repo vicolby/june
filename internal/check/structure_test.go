@@ -879,3 +879,153 @@ func TestStructureDiscoveryRefusesInaccessibleIncludedDirectories(t *testing.T) 
 		})
 	}
 }
+
+func TestStructureNonGitExclusionsPreserveEntryMembership(t *testing.T) {
+	for _, requirement := range []string{"main.py", "config/"} {
+		for _, viaConfig := range []bool{false, true} {
+			name := requirement + "/flag"
+			if viaConfig {
+				name = requirement + "/config"
+			}
+			t.Run(name, func(t *testing.T) {
+				entry := "app/" + requirement
+				if strings.HasSuffix(entry, "/") {
+					entry += "settings.yml"
+				}
+				files := map[string]string{
+					entry:                                   "settings\n",
+					".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: restore entry'\nmatch: app/\nrequire: [" + requirement + "]\n",
+					".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [[" + entry + "]]\ninvalid: [[app/other.txt]]\n",
+				}
+				pattern := "app/" + strings.TrimSuffix(requirement, "/")
+				if viaConfig {
+					files[".june/config.yml"] = "exclude: [" + pattern + "]\n"
+				}
+				env := tree(t, files)
+				write(t, filepath.Join(env.Dir, "app/new.txt"), "new\n")
+				req := check.Request{Changed: strings.NewReader("app/new.txt:added\n")}
+				if !viaConfig {
+					req.Exclude = []string{pattern}
+				}
+				res, err := check.Change(context.Background(), env, req)
+				if err != nil || res.Exit != 0 || len(res.Diags) != 0 {
+					t.Errorf("Change = %d, %s, %v, want excluded existing requirements retained", res.Exit, res.Out, err)
+				}
+			})
+		}
+	}
+	for _, old := range []bool{false, true} {
+		for _, excluded := range []string{"app/helpers/generated.py", "app/helpers/generated"} {
+			name := excluded + "/new"
+			if old {
+				name = excluded + "/old"
+			}
+			t.Run(name, func(t *testing.T) {
+				entry := excluded
+				if strings.HasSuffix(excluded, "/generated") {
+					entry += "/data.txt"
+				}
+				files := map[string]string{
+					"app/main.py":                           "main\n",
+					".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: move extra entry'\nmatch: app/\nrequire: [main.py]\nextra: error\n",
+					".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [[app/main.py]]\ninvalid: [[app/main.py, app/extra.txt]]\n",
+				}
+				if old {
+					files[entry] = "old\n"
+				}
+				env := tree(t, files)
+				list := "app/helpers/manual.py:added\n"
+				if !old {
+					list += entry + ":added\n"
+					write(t, filepath.Join(env.Dir, entry), "new\n")
+				}
+				write(t, filepath.Join(env.Dir, "app/helpers/manual.py"), "x = 1\n")
+				res, err := check.Change(context.Background(), env, check.Request{Changed: strings.NewReader(list), Exclude: []string{excluded}, Legacy: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if old {
+					if res.Exit != 0 || len(res.Diags) != 1 || res.Diags[0].Kind != diag.Legacy {
+						t.Errorf("Change = %d, %s, want old extra directory to remain legacy", res.Exit, res.Out)
+					}
+				} else if res.Exit != 1 || len(res.Diags) != 1 || res.Diags[0].Path != "app/helpers/manual.py" {
+					t.Errorf("Change = %d, %s, want new extra directory reported on its in-scope addition", res.Exit, res.Out)
+				}
+			})
+		}
+	}
+}
+
+func TestStructureLocalGitRejectsSparseDescendantsOfReplacements(t *testing.T) {
+	for _, rule := range []string{"require", "allow"} {
+		for _, kind := range []string{"sparse", "dangling-symlink", "directory-symlink", "file"} {
+			t.Run(rule+"/"+kind, func(t *testing.T) {
+				body := "require: [config/]\n"
+				valid := "[app/config/settings.yml]"
+				if rule == "allow" {
+					body = "require: [main.py]\nallow: ['*/']\nextra: error\n"
+					valid = "[app/main.py, app/config/settings.yml]"
+				}
+				env := repo(t, map[string]string{
+					"app/main.py": "x = 1\n", "app/config/settings.yml": "settings\n",
+					".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: restore directory'\nmatch: app/\n" + body,
+					".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [" + valid + "]\ninvalid: [[app/other.txt]]\n",
+				})
+				git(t, env.Dir, "update-index", "--skip-worktree", "app/config/settings.yml")
+				remove(t, env, "app/config/settings.yml")
+				remove(t, env, "app/config")
+				if kind == "file" {
+					write(t, filepath.Join(env.Dir, "app/config"), "config\n")
+				} else if kind != "sparse" {
+					target := "../missing"
+					if kind == "directory-symlink" {
+						write(t, filepath.Join(env.Dir, "configs/settings.yml"), "settings\n")
+						target = "../configs"
+					}
+					if err := os.Symlink(target, filepath.Join(env.Dir, "app/config")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write(t, filepath.Join(env.Dir, "app/other/keep.txt"), "keep\n")
+				alias := filepath.Join(env.Dir, "nested-alias")
+				if err := os.Symlink("app/other", alias); err != nil {
+					t.Fatal(err)
+				}
+				indexPath := filepath.Join(env.Dir, ".git/index")
+				before, err := os.ReadFile(indexPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, dir := range []string{env.Dir, filepath.Join(env.Dir, "app"), filepath.Join(env.Dir, "app/other"), alias} {
+					for _, excluded := range []bool{false, true} {
+						req := check.Request{Base: "main"}
+						if excluded {
+							req.Exclude = []string{"**/settings.yml"}
+						}
+						res, err := check.Change(context.Background(), check.Env{Dir: dir}, req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if kind == "sparse" || rule == "allow" && (dir == filepath.Join(env.Dir, "app/other") || dir == alias) {
+							if res.Exit != 0 || len(res.Diags) != 0 {
+								t.Errorf("Change = %d, %s, want a clean verdict for sparse absence or out-of-scope extras from %s, excluded=%v", res.Exit, res.Out, dir, excluded)
+							}
+							continue
+						}
+						want := "missing app/config/. Fix: restore directory"
+						if rule == "allow" {
+							want = "unexpected app/config. Fix: restore directory"
+						}
+						if res.Exit != 1 || len(res.Diags) != 1 || res.Diags[0].Msg != want {
+							t.Errorf("Change = %d, %s, want the replacement treated as a leaf from %s", res.Exit, res.Out, dir)
+						}
+					}
+				}
+				after, err := os.ReadFile(indexPath)
+				if err != nil || string(before) != string(after) {
+					t.Fatalf("check changed caller index: %v", err)
+				}
+			})
+		}
+	}
+}

@@ -147,13 +147,10 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 				return relErr
 			}
 			rel = filepath.ToSlash(rel)
-			if rel != "." && skip.matched(rel) {
-				if d != nil && d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
 			if err != nil {
+				if skip.matched(rel) {
+					return nil
+				}
 				return err
 			}
 			if !d.IsDir() {
@@ -184,40 +181,51 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 		delete(gone, p)
 	}
 	var files []string
-records:
 	for _, record := range splitNUL(listed) {
 		p := record[2:]
-		parts := strings.Split(p, "/")
-		for i := range parts {
-			prefix := strings.Join(parts[:i+1], "/")
-			if skip.matched(skip.fromRoot(prefix)) {
-				if !gone[p] {
-					files = append(files, p)
-				}
-				continue records
+		info, excluded, err := lstatWorktree(proj.dir, p, skip)
+		if excluded {
+			if !gone[p] {
+				files = append(files, p)
 			}
-			info, err := os.Lstat(filepath.Join(proj.dir, filepath.FromSlash(prefix)))
-			if errors.Is(err, fs.ErrNotExist) {
-				if record[0] == 'S' {
-					files = append(files, p)
-				}
-				continue records
+			continue
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			if record[0] == 'S' {
+				files = append(files, p)
 			}
-			if errors.Is(err, syscall.ENOTDIR) {
-				continue records
-			}
-			if err != nil {
-				return fail(err)
-			}
-			if !info.IsDir() {
-				if i == len(parts)-1 {
-					files = append(files, p)
-				}
-				continue records
-			}
+			continue
+		}
+		if errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		if err != nil {
+			return fail(err)
+		}
+		if !info.IsDir() {
+			files = append(files, p)
 		}
 	}
 	return compact(files), nil, nil
+}
+
+func lstatWorktree(root, name string, skip *excluder) (info fs.FileInfo, excluded bool, err error) {
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		prefix := strings.Join(parts[:i+1], "/")
+		if skip.matched(skip.fromRoot(prefix)) {
+			return nil, true, nil
+		}
+		p := filepath.Join(root, filepath.FromSlash(prefix))
+		info, err = os.Lstat(p)
+		if err != nil {
+			return nil, false, err
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return nil, false, &os.PathError{Op: "lstat", Path: p, Err: syscall.ENOTDIR}
+		}
+	}
+	return info, false, nil
 }
 
 func compact(files []string) []string {

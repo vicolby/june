@@ -485,15 +485,15 @@ func formatFor(env Env, req Request) diag.Format {
 func findTouched(ctx context.Context, env Env, req Request, proj project, skip *excluder) (touchedSet, scope, *string, error) {
 	if req.Changed == nil {
 		if req.Base != "" {
-			return gitTouched(ctx, env, req.Base, sourceFlag, req.IgnoreSpace, skip)
+			return gitTouched(ctx, env, proj, req.Base, sourceFlag, req.IgnoreSpace, skip)
 		}
 		if base := mergeRequestBase(ctx, env); base != "" {
-			return gitTouched(ctx, env, base, sourceMR, req.IgnoreSpace, skip)
+			return gitTouched(ctx, env, proj, base, sourceMR, req.IgnoreSpace, skip)
 		}
 		if proj.cfg.Base != "" && env.Vars["PRE_COMMIT"] != "1" {
-			return gitTouched(ctx, env, proj.cfg.Base, sourceConfig, req.IgnoreSpace, skip)
+			return gitTouched(ctx, env, proj, proj.cfg.Base, sourceConfig, req.IgnoreSpace, skip)
 		}
-		return gitTouched(ctx, env, "", "", req.IgnoreSpace, skip)
+		return gitTouched(ctx, env, proj, "", "", req.IgnoreSpace, skip)
 	}
 	if req.IgnoreSpace {
 		msg := "--ignore-whitespace has no effect on --changed-lines, which already names the touched lines. Fix: drop --ignore-whitespace, or drop --changed-lines to let june read git"
