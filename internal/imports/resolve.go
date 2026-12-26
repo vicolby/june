@@ -20,8 +20,8 @@ type Statement struct {
 	// Names are what the statement imports, without "as" aliases: for a plain import the dotted module names, for a
 	// from import the names taken from the module, "*" for a star import.
 	Names []string
-	// TypeChecking is true inside the body of "if TYPE_CHECKING:". Local is true inside a function or class body.
-	// Conditional is true inside a try or an if.
+	// TypeChecking is true inside the body of "if TYPE_CHECKING:" or "elif TYPE_CHECKING:". Local is true inside a function
+	// or class body. Conditional is true inside a try or an if.
 	TypeChecking, Local, Conditional bool
 }
 
