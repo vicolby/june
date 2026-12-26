@@ -75,8 +75,8 @@ type Result struct {
 	Diags []diag.Diagnostic
 }
 
-// Change judges one change. Exit is 1 if and only if an unsuppressed error-severity match is anchored on a touched line.
-// Exit 2 means june could not produce a verdict and Out says why.
+// Change judges one change and renders its verdict in Out.
+// Exit codes follow the contract in COMPATIBILITY.md.
 // An empty Env.Dir or cancellation returns an error.
 func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if env.Dir == "" {

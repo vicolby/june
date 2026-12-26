@@ -41,7 +41,7 @@ type counts struct {
 	legacy int
 	// files and lines are the coverage: the files read as text and the touched lines in them.
 	files, lines int
-	// scanned is the number of changed Python files given to the scan, excluded and unreadable ones apart.
+	// scanned counts the changed Python files given to the scan, including unreadable ones.
 	scanned int
 	// unreadable counts the files that could not be read as text.
 	unreadable int
@@ -63,8 +63,8 @@ type site struct {
 	rule string
 }
 
-// adjudicate decides one change. Exit is 1 if and only if an unsuppressed error-severity match is anchored on a touched line,
-// or the structure rules found an error. It is pure: the same judgment always gives the same verdict.
+// adjudicate decides one change according to the exit-code contract in COMPATIBILITY.md.
+// It is pure: the same judgment always gives the same verdict.
 func adjudicate(j judgment) verdict {
 	st := j.structure
 	v := verdict{
