@@ -33,21 +33,18 @@ invalid:
 func Scaffold(dir, id string) ([]string, *Fault) {
 	switch {
 	case !ruleIDSyntax.MatchString(id):
-		f := general(fmt.Sprintf("%q is not a usable rule id", id), "use letters, digits, - and _, starting with a letter or digit, such as MY001")
-		return nil, &f
+		return nil, &Fault{Cause: fmt.Sprintf("%q is not a usable rule id", id), Fix: "use letters, digits, - and _, starting with a letter or digit, such as MY001"}
 	case reserved(id):
-		f := reservedFault(id)
-		f.Dir = NoDir
-		return nil, &f
+		return nil, reservedFault(id)
 	}
 	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
-		return nil, &Fault{Cause: "the rules path is a file, not a directory", Fix: "point --rules at a directory"}
+		return nil, &Fault{At: &Place{}, Cause: "the rules path is a file, not a directory", Fix: "point --rules at a directory"}
 	}
 	ruleRel := id + ".yml"
 	exampleRel := filepath.Join(testsDir, id+"-test.yml")
 	for _, rel := range []string{ruleRel, exampleRel} {
 		if _, err := os.Lstat(filepath.Join(dir, rel)); err == nil {
-			return nil, &Fault{Path: rel, Rule: id, Cause: "the file already exists", Fix: "choose another id, or edit the existing rule"}
+			return nil, &Fault{At: &Place{Path: rel}, Rule: id, Cause: "the file already exists", Fix: "choose another id, or edit the existing rule"}
 		}
 	}
 	files := []struct{ rel, body string }{{ruleRel, fmt.Sprintf(scaffoldRule, id)}, {exampleRel, fmt.Sprintf(scaffoldExamples, id)}}
@@ -61,7 +58,7 @@ func Scaffold(dir, id string) ([]string, *Fault) {
 			if errors.Is(err, os.ErrExist) {
 				cause = "the file already exists"
 			}
-			return nil, &Fault{Path: f.rel, Rule: id, Cause: cause, Fix: "make the rules directory writable, or choose another id"}
+			return nil, &Fault{At: &Place{Path: f.rel}, Rule: id, Cause: cause, Fix: "make the rules directory writable, or choose another id"}
 		}
 		made = append(made, f.rel)
 	}

@@ -50,7 +50,7 @@ func TestLoadNamesEveryMisbehavingExample(t *testing.T) {
 		`rule LST01 invalid example #1 "x = (1,)" is not reported by the rule`,
 	}
 	for i, f := range faults {
-		if f.Path != "rule-tests/LST01-test.yml" || f.Cause != want[i] {
+		if pathOf(f) != "rule-tests/LST01-test.yml" || f.Cause != want[i] {
 			t.Errorf("fault %d = %+v, want path rule-tests/LST01-test.yml and cause %q", i, f, want[i])
 		}
 	}
@@ -80,8 +80,8 @@ func TestLoadRefusesUnverifiedRules(t *testing.T) {
 				t.Fatal("Load returned no faults")
 			}
 			f := faults[0]
-			if f.Path != tt.wantPath {
-				t.Errorf("Path = %q, want %q", f.Path, tt.wantPath)
+			if pathOf(f) != tt.wantPath {
+				t.Errorf("Path = %q, want %q", pathOf(f), tt.wantPath)
 			}
 			if !strings.Contains(f.Cause, tt.wantCause) {
 				t.Errorf("Cause = %q, want it to contain %q", f.Cause, tt.wantCause)
@@ -89,7 +89,7 @@ func TestLoadRefusesUnverifiedRules(t *testing.T) {
 			if f.Fix == "" {
 				t.Error("Fix is empty")
 			}
-			for _, s := range []string{f.Path, f.Cause, f.Fix} {
+			for _, s := range []string{pathOf(f), f.Cause, f.Fix} {
 				if strings.Contains(s, os.TempDir()) || strings.Contains(s, fixture(".")) {
 					t.Errorf("fault leaks an absolute path: %q", s)
 				}
@@ -403,7 +403,7 @@ func TestLoadQuotesEachExampleWhenAnotherRulePasses(t *testing.T) {
 		t.Fatalf("faults = %+v, want %d", faults, len(want))
 	}
 	for i, f := range faults {
-		if f.Path != "rule-tests/ZZZ-test.yml" || f.Cause != want[i] {
+		if pathOf(f) != "rule-tests/ZZZ-test.yml" || f.Cause != want[i] {
 			t.Errorf("fault %d = %+v, want path rule-tests/ZZZ-test.yml and cause %q", i, f, want[i])
 		}
 	}
@@ -438,7 +438,7 @@ func TestLoadExecutesWarningRuleExamples(t *testing.T) {
 			t.Fatalf("faults = %+v, want %d", faults, len(want))
 		}
 		for i, f := range faults {
-			if f.Path != "rule-tests/DRAFT-test.yml" || f.Cause != want[i] {
+			if pathOf(f) != "rule-tests/DRAFT-test.yml" || f.Cause != want[i] {
 				t.Errorf("fault %d = %+v, want path rule-tests/DRAFT-test.yml and cause %q", i, f, want[i])
 			}
 		}
@@ -604,7 +604,7 @@ func TestLoadDuplicateIDAcrossDirectoriesNamesBothPlaces(t *testing.T) {
 		t.Fatalf("faults = %v, want 1", faults)
 	}
 	f := faults[0]
-	if f.Dir != 1 || f.Path != "LST01.yml" || f.Also == nil || *f.Also != (rules.Place{Dir: 0, Path: "LST01.yml"}) || !strings.Contains(f.Cause, "duplicated") {
+	if dirOf(f) != 1 || pathOf(f) != "LST01.yml" || f.Also == nil || *f.Also != (rules.Place{Dir: 0, Path: "LST01.yml"}) || !strings.Contains(f.Cause, "duplicated") {
 		t.Errorf("fault = %+v, want dir 1 LST01.yml duplicated with Also dir 0 LST01.yml", f)
 	}
 }
@@ -620,7 +620,7 @@ func TestLoadCaseVariantIDIsADuplicate(t *testing.T) {
 		t.Fatalf("Load = %v, %v, want one duplicate fault and no rule set", rs, faults)
 	}
 	f := faults[0]
-	if f.Dir != 1 || f.Path != "foo.yml" || f.Also == nil || *f.Also != (rules.Place{Dir: 0, Path: "Foo.yml"}) || !strings.Contains(f.Cause, "duplicated") {
+	if dirOf(f) != 1 || pathOf(f) != "foo.yml" || f.Also == nil || *f.Also != (rules.Place{Dir: 0, Path: "Foo.yml"}) || !strings.Contains(f.Cause, "duplicated") {
 		t.Errorf("fault = %+v, want dir 1 foo.yml duplicated with Also dir 0 Foo.yml", f)
 	}
 }
@@ -651,7 +651,7 @@ func TestLoadRefusesIDsThatShareAScratchFilename(t *testing.T) {
 		t.Fatalf("Load = %v, %v, want one duplicate fault and no rule set", rs, faults)
 	}
 	f := faults[0]
-	if f.Dir != 1 || f.Path != "rule.yml" || f.Also == nil || *f.Also != (rules.Place{Dir: 0, Path: "rule.yml"}) || !strings.Contains(f.Cause, "duplicated") || !strings.Contains(f.Cause, nfd) {
+	if dirOf(f) != 1 || pathOf(f) != "rule.yml" || f.Also == nil || *f.Also != (rules.Place{Dir: 0, Path: "rule.yml"}) || !strings.Contains(f.Cause, "duplicated") || !strings.Contains(f.Cause, nfd) {
 		t.Errorf("fault = %+v, want dir 1 rule.yml duplicated with Also dir 0 rule.yml", f)
 	}
 }
@@ -667,7 +667,7 @@ func writeRule(t *testing.T, dir, file, id, valid string) {
 
 func TestLoadReportsEveryBadDirectory(t *testing.T) {
 	_, faults := rules.Load(context.Background(), fixture("missing"), fixture("good"), fixture("empty"))
-	if len(faults) != 2 || faults[0].Dir != 0 || faults[1].Dir != 2 {
+	if len(faults) != 2 || dirOf(faults[0]) != 0 || dirOf(faults[1]) != 2 {
 		t.Fatalf("faults = %+v, want one each for dirs 0 and 2", faults)
 	}
 }
@@ -971,7 +971,7 @@ func TestLoadRefusesIDsInTheReservedJuneNamespace(t *testing.T) {
 			dir := t.TempDir()
 			write(t, filepath.Join(dir, "r.yml"), "id: \""+id+"\"\nlanguage: python\nseverity: error\nmessage: No lists.\nrule:\n  kind: list\n")
 			rs, faults := rules.Load(context.Background(), dir)
-			if rs != nil || len(faults) != 1 || faults[0].Path != "r.yml" || faults[0].Rule != id ||
+			if rs != nil || len(faults) != 1 || pathOf(faults[0]) != "r.yml" || faults[0].Rule != id ||
 				!strings.Contains(faults[0].Cause, "reserved") || !strings.Contains(faults[0].Fix, "does not start with june") {
 				t.Fatalf("Load = %v, %+v, want one reserved-id fault naming the rule and a Fix, and no rule set", rs, faults)
 			}
@@ -1090,7 +1090,7 @@ func TestLoadRefusesNonStringMetadata(t *testing.T) {
 			t.Run(field+"/"+value, func(t *testing.T) {
 				dir := writeRuleSet(t, listRuleFiles("LST01", field+": "+value+"\n"))
 				rs, faults := rules.Load(context.Background(), dir)
-				if rs != nil || len(faults) != 1 || faults[0].Path != "LST01.yml" || !strings.Contains(faults[0].Cause, field+" that is not a string") {
+				if rs != nil || len(faults) != 1 || pathOf(faults[0]) != "LST01.yml" || !strings.Contains(faults[0].Cause, field+" that is not a string") {
 					t.Fatalf("Load = %v, %+v, want a fault naming %s", rs, faults, field)
 				}
 			})
@@ -1119,7 +1119,7 @@ func TestLoadRuleVerifiesOnlyTheNamedRule(t *testing.T) {
 		t.Fatalf("Scan = %+v, %v, want only LST01", got, err)
 	}
 	_, faults = rules.LoadRule(context.Background(), "LST02", dir)
-	if len(faults) != 1 || faults[0].Rule != "LST02" || faults[0].Path != "rule-tests/LST02-test.yml" {
+	if len(faults) != 1 || faults[0].Rule != "LST02" || pathOf(faults[0]) != "rule-tests/LST02-test.yml" {
 		t.Errorf("faults = %+v, want one for the examples of LST02", faults)
 	}
 }
@@ -1140,10 +1140,10 @@ func TestLoadRuleValidatesUnselectedDefinitions(t *testing.T) {
 				files["utils/shared.yml"] = tt.utility
 			}
 			rs, faults := rules.LoadRule(context.Background(), "LST01", selected, writeRuleSet(t, files))
-			if rs != nil || len(faults) != 1 || faults[0].Path != tt.path || !strings.Contains(faults[0].Cause, tt.cause) {
+			if rs != nil || len(faults) != 1 || pathOf(faults[0]) != tt.path || !strings.Contains(faults[0].Cause, tt.cause) {
 				t.Fatalf("LoadRule = %v, %+v, want fault at %s containing %q", rs, faults, tt.path, tt.cause)
 			}
-			if tt.path != "" && (faults[0].Dir != 1 || faults[0].Rule != "LST02") {
+			if tt.path != "" && (dirOf(faults[0]) != 1 || faults[0].Rule != "LST02") {
 				t.Errorf("fault = %+v, want the unselected rule in the second directory", faults[0])
 			}
 		})
@@ -1153,7 +1153,7 @@ func TestLoadRuleValidatesUnselectedDefinitions(t *testing.T) {
 func TestLoadRuleUnknownIDListsTheRulesThereAre(t *testing.T) {
 	dir := writeRuleSet(t, listRuleFiles("LST01", ""))
 	rs, faults := rules.LoadRule(context.Background(), "NOPE", dir)
-	if rs != nil || len(faults) != 1 || faults[0].Dir != rules.NoDir || !strings.Contains(faults[0].Cause, "no rule has the id NOPE (rules found: LST01)") {
+	if rs != nil || len(faults) != 1 || faults[0].At != nil || !strings.Contains(faults[0].Cause, "no rule has the id NOPE (rules found: LST01)") {
 		t.Errorf("LoadRule = %v, %+v, want one fault naming the known ids", rs, faults)
 	}
 }
@@ -1276,7 +1276,7 @@ func TestLoadUtilityRuleFaults(t *testing.T) {
 			}
 			rs, faults := rules.Load(context.Background(), writeRuleSet(t, files))
 			// ast-grep does not say which utility rule it cannot read, so that fault has no path.
-			if rs != nil || len(faults) != 1 || faults[0].Path != tt.path || !strings.Contains(faults[0].Cause, tt.cause) {
+			if rs != nil || len(faults) != 1 || pathOf(faults[0]) != tt.path || !strings.Contains(faults[0].Cause, tt.cause) {
 				t.Fatalf("Load = %v, %+v, want one fault at %s containing %q", rs, faults, tt.path, tt.cause)
 			}
 		})
@@ -1295,11 +1295,11 @@ func TestLoadFileAsRulesDirectoryIsNotMissing(t *testing.T) {
 func TestLoadEnvironmentFaultsConcernNoDirectory(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	_, faults := rules.Load(context.Background(), fixture("good"))
-	if len(faults) != 1 || faults[0].Dir != rules.NoDir {
+	if len(faults) != 1 || faults[0].At != nil {
 		t.Errorf("faults = %+v, want one with no directory", faults)
 	}
 	_, faults = rules.Load(context.Background())
-	if len(faults) != 1 || faults[0].Dir != rules.NoDir {
+	if len(faults) != 1 || faults[0].At != nil {
 		t.Errorf("faults = %+v, want one with no directory", faults)
 	}
 }
@@ -1331,7 +1331,7 @@ func TestScaffoldNeverOverwrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if made, fault := rules.Scaffold(dir, "LST01"); made != nil || fault == nil || fault.Path != "LST01.yml" {
+	if made, fault := rules.Scaffold(dir, "LST01"); made != nil || fault == nil || pathOf(*fault) != "LST01.yml" {
 		t.Errorf("Scaffold = %v, %+v, want a fault at LST01.yml", made, fault)
 	}
 	// A leftover examples file alone also blocks, and nothing half-written is left behind.
@@ -1341,7 +1341,7 @@ func TestScaffoldNeverOverwrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(orphan, "rule-tests", "MY001-test.yml"), "keep")
-	if _, fault := rules.Scaffold(orphan, "MY001"); fault == nil || fault.Path != "rule-tests/MY001-test.yml" {
+	if _, fault := rules.Scaffold(orphan, "MY001"); fault == nil || pathOf(*fault) != "rule-tests/MY001-test.yml" {
 		t.Errorf("fault = %+v, want one at the examples file", fault)
 	}
 	if _, err := os.Stat(filepath.Join(orphan, "MY001.yml")); err == nil {
@@ -1429,9 +1429,31 @@ func TestLoadRefusesRulesThatCannotFailACheck(t *testing.T) {
 				t.Fatalf("Load = %v, %+v, want one fault", rs, faults)
 			}
 			f := faults[0]
-			if f.Path != "SEV01.yml" || f.Rule != "SEV01" || !strings.Contains(f.Cause, "SEV01") || !strings.Contains(f.Cause, tt.wantCause) || !strings.Contains(f.Fix, "severity to error") || !strings.Contains(f.Fix, "warning") {
+			if pathOf(f) != "SEV01.yml" || f.Rule != "SEV01" || !strings.Contains(f.Cause, "SEV01") || !strings.Contains(f.Cause, tt.wantCause) || !strings.Contains(f.Fix, "severity to error") || !strings.Contains(f.Fix, "warning") {
 				t.Errorf("fault = %+v, want path SEV01.yml, a cause naming the rule and containing %q, and a fix naming error and warning", f, tt.wantCause)
 			}
 		})
+	}
+}
+
+// pathOf is where in its rules directory f sits, empty when f concerns no directory or the directory itself.
+func pathOf(f rules.Fault) string {
+	if f.At == nil {
+		return ""
+	}
+	return f.At.Path
+}
+
+// dirOf is the index of the rules directory f concerns, or -1 when it concerns none.
+func dirOf(f rules.Fault) int {
+	if f.At == nil {
+		return -1
+	}
+	return f.At.Dir
+}
+
+func TestZeroFaultConcernsNoDirectory(t *testing.T) {
+	if f := (rules.Fault{Cause: "c", Fix: "f"}); f.At != nil || dirOf(f) != -1 {
+		t.Errorf("zero-location fault = %+v, want no directory", f)
 	}
 }
