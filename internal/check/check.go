@@ -36,7 +36,7 @@ type Env struct {
 // Request describes one change to judge.
 type Request struct {
 	// Base is a git ref; the touched lines are those changed since its merge base with HEAD,
-	// worktree changes and untracked files included. Changed wins when both are set.
+	// worktree changes and untracked files included. It is exclusive with Changed: Change refuses the pair.
 	Base string
 	// Changed is the supplied touched-line list, one "path:7" or "path:7-12" per line.
 	Changed io.Reader
@@ -59,12 +59,18 @@ type Request struct {
 	// It applies to a git-derived change and is off by default: a touched line that violates a rule always fails.
 	// It is meaningless with Changed, whose lines the caller already chose, so Change refuses the pair.
 	IgnoreSpace bool
+}
 
-	// root is the working directory's path under the repository root, with a trailing slash, "" at the root or outside git.
-	// It gives every located diagnostic its repository-root path, which the GitHub, GitLab and SARIF formats read.
-	root string
-	// stepSummary is the path of the GitHub job summary, "" when there is none.
-	stepSummary string
+// validate refuses the field pairs that contradict each other, before any work is done.
+// A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func (r Request) validate() error {
+	switch {
+	case r.Changed != nil && r.Base != "":
+		return refusef("--base has no effect on --changed-lines, which already names the touched lines. Fix: drop --base, or drop --changed-lines to let june read git")
+	case r.Changed != nil && r.IgnoreSpace:
+		return refusef("--ignore-whitespace has no effect on --changed-lines, which already names the touched lines. Fix: drop --ignore-whitespace, or drop --changed-lines to let june read git")
+	}
+	return nil
 }
 
 // Result is the verdict and its rendering.
@@ -87,28 +93,30 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		return Result{}, err
 	}
 	ci := parseCI(env)
-	req.Format = formatFor(ci, req)
-	req.stepSummary = env.Vars["GITHUB_STEP_SUMMARY"]
+	out := output{format: formatFor(ci, req.Format), stepSummary: env.Vars["GITHUB_STEP_SUMMARY"]}
+	if err := req.validate(); err != nil {
+		return out.settle(ctx, err)
+	}
 	proj, err := findProject(ctx, env)
 	if err != nil {
-		return settle(ctx, req, err)
+		return out.settle(ctx, err)
 	}
-	req.root = proj.prefix
-	skip, err := excludes(env, proj, req)
+	out.root = proj.prefix
+	skip, err := excludes(env, proj, req.Exclude, req.Paths)
 	if err != nil {
-		return settle(ctx, req, err)
+		return out.settle(ctx, err)
 	}
 	rs, err := load(ctx, env, proj, req.Rules, "")
 	if err != nil {
-		return settle(ctx, req, err)
+		return out.settle(ctx, err)
 	}
 
 	// A staged or ref run scans the post-image of its diff, which post holds until Change returns.
 	post := &postImage{}
 	defer func() { _ = post.Close() }()
-	touched, sc, err := findTouched(ctx, env, ci, req, proj, gitOptions{skip: skip, ignoreSpace: req.IgnoreSpace, snapshot: rs.HasStructure()}, post)
+	touched, sc, err := findTouched(ctx, env, ci, req.Base, req.Changed, proj, gitOptions{skip: skip, ignoreSpace: req.IgnoreSpace, snapshot: rs.HasStructure()}, post)
 	if err != nil {
-		return settle(ctx, req, err)
+		return out.settle(ctx, err)
 	}
 
 	root := env.Dir
@@ -125,13 +133,13 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		} else {
 			err = refusef("ast-grep failed while scanning (%v). Fix: run ast-grep scan on the changed files to see why", err)
 		}
-		return settle(ctx, req, err)
+		return out.settle(ctx, err)
 	}
 
 	var structure structureVerdict
 	if rs.HasStructure() {
-		if structure, err = judgeStructure(ctx, env, proj, req, sc, skip, rs); err != nil {
-			return settle(ctx, req, err)
+		if structure, err = judgeStructure(ctx, env, proj, req.Legacy, sc, skip, rs); err != nil {
+			return out.settle(ctx, err)
 		}
 	}
 
@@ -146,11 +154,11 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 				return Result{}, err
 			}
 			if same {
-				return refuse(req, fmt.Sprintf("HEAD is the base %q of this pull request, so nothing was judged. Fix: check out the change under review (with pull_request_target, set ref on actions/checkout to the pull request head), or run june on pull_request", base)), nil
+				return out.refuse(fmt.Sprintf("HEAD is the base %q of this pull request, so nothing was judged. Fix: check out the change under review (with pull_request_target, set ref on actions/checkout to the pull request head), or run june on pull_request", base)), nil
 			}
 		}
 	}
-	return render(req, v.exit, v.diags, summaryFor(v.counts)), nil
+	return out.verdict(v.exit, v.diags, summaryFor(v.counts)), nil
 }
 
 // pullBase is the base a pull request that judged no line is checked against, "" when none is known.
@@ -179,20 +187,19 @@ func Verify(ctx context.Context, env Env, v VerifyRequest) (Result, error) {
 	if env.Dir == "" {
 		return Result{}, errors.New("check: Env.Dir is empty")
 	}
-	req := Request{Format: v.Format}
-	req.Format = formatFor(parseCI(env), req)
-	if req.Format == diag.GitLab {
-		req.Format = diag.Text // verify has no findings, and an empty report would stand for a clean check
+	out := output{format: formatFor(parseCI(env), v.Format)}
+	if out.format == diag.GitLab {
+		out.format = diag.Text // verify has no findings, and an empty report would stand for a clean check
 	}
 	proj, err := findProject(ctx, env)
 	if err != nil {
-		return settle(ctx, req, err)
+		return out.settle(ctx, err)
 	}
 	rs, err := load(ctx, env, proj, v.Rules, v.Rule)
 	if err != nil {
-		return settle(ctx, req, err)
+		return out.settle(ctx, err)
 	}
-	return render(req, 0, nil, fmt.Sprintf("june: verified %s, %s with ast-grep %s", count(rs.Rules(), "rule"), count(rs.Examples(), "example"), rs.Version())), nil
+	return out.verdict(0, nil, fmt.Sprintf("june: verified %s, %s with ast-grep %s", count(rs.Rules(), "rule"), count(rs.Examples(), "example"), rs.Version())), nil
 }
 
 // New writes a minimal rule and its examples for id into the one rules directory, which verify accepts as written.
@@ -201,17 +208,17 @@ func New(ctx context.Context, env Env, dirs []string, id string) (Result, error)
 	if env.Dir == "" {
 		return Result{}, errors.New("check: Env.Dir is empty")
 	}
-	req := Request{Format: diag.Text}
+	out := output{format: diag.Text}
 	proj, err := findProject(ctx, env)
 	if err != nil {
-		return settle(ctx, req, err)
+		return out.settle(ctx, err)
 	}
 	if len(dirs) == 0 {
 		dirs = proj.rulesDirs(env)
 	}
 	dirs = distinct(env.Dir, dirs)
 	if len(dirs) > 1 {
-		return refuse(req, "june new writes into one rules directory, and "+strconv.Itoa(len(dirs))+" were given. Fix: pass --rules once"), nil
+		return out.refuse("june new writes into one rules directory, and " + strconv.Itoa(len(dirs)) + " were given. Fix: pass --rules once"), nil
 	}
 	dir := dirs[0]
 	if err := ctx.Err(); err != nil {
@@ -219,7 +226,7 @@ func New(ctx context.Context, env Env, dirs []string, id string) (Result, error)
 	}
 	made, fault := rules.Scaffold(resolve(env.Dir, dir), id)
 	if fault != nil {
-		return refuseWith(req, faultDiagnostics(env.Dir, []string{dir}, []rules.Fault{*fault})...), nil
+		return out.refuseWith(faultDiagnostics(env.Dir, []string{dir}, []rules.Fault{*fault})...), nil
 	}
 	var b strings.Builder
 	for _, m := range made {
@@ -295,9 +302,9 @@ func distinct(base string, dirs []string) []string {
 }
 
 // formatFor is the requested format, else the native one of the CI that ci says it runs in.
-func formatFor(ci ciContext, req Request) diag.Format {
-	if req.Format != "" {
-		return req.Format
+func formatFor(ci ciContext, requested diag.Format) diag.Format {
+	if requested != "" {
+		return requested
 	}
 	switch {
 	case ci.github:
@@ -308,25 +315,22 @@ func formatFor(ci ciContext, req Request) diag.Format {
 	return diag.Text
 }
 
-// findTouched picks the touched-line adapter: the supplied list, else git against Base or an inferred base.
+// findTouched picks the touched-line adapter: the supplied list changed, else git against base or an inferred base.
 // The scope is zero for a supplied list. The touched set is never "every line": what cannot be known is refused.
-func findTouched(ctx context.Context, env Env, ci ciContext, req Request, proj project, opts gitOptions, post *postImage) (touchedSet, scope, error) {
-	if req.Changed == nil {
-		choice, err := resolveBase(ctx, env, ci, req, proj.cfg)
+func findTouched(ctx context.Context, env Env, ci ciContext, base string, changed io.Reader, proj project, opts gitOptions, post *postImage) (touchedSet, scope, error) {
+	if changed == nil {
+		choice, err := resolveBase(ctx, env, ci, base, proj.cfg)
 		if err != nil {
 			return nil, scope{}, err
 		}
 		return gitTouched(ctx, env, proj, choice, opts, post)
-	}
-	if req.IgnoreSpace {
-		return nil, scope{}, refusef("--ignore-whitespace has no effect on --changed-lines, which already names the touched lines. Fix: drop --ignore-whitespace, or drop --changed-lines to let june read git")
 	}
 	var touched touchedSet
 	var paths pathChanges
 	var readErr error
 	read := make(chan struct{})
 	go func() {
-		touched, paths, readErr = readTouched(proj, req.Changed, opts.skip)
+		touched, paths, readErr = readTouched(proj, changed, opts.skip)
 		close(read)
 	}()
 	select {
@@ -367,55 +371,67 @@ func faultRefusal(ds []diag.Diagnostic) error {
 	return &refusal{msg: strings.Join(msgs, "; "), diags: ds}
 }
 
+// output is how one run renders its verdict: the format, and the two places that shape every rendering.
+// It is set up once per entry point and never carries the caller's request.
+type output struct {
+	format diag.Format
+	// root is the working directory's path under the repository root, with a trailing slash, "" at the root or outside git.
+	// It gives every located diagnostic its repository-root path, which the GitHub, GitLab and SARIF formats read.
+	root string
+	// stepSummary is the path of the GitHub job summary, "" when there is none.
+	stepSummary string
+}
+
 // settle is the one place a failed run becomes a result or an error.
 // Cancellation wins, since it explains any failure it caused: it comes back as the context's error.
 // Otherwise a refusal is rendered as the verdict of exit 2, and anything else is an internal error.
-func settle(ctx context.Context, req Request, err error) (Result, error) {
+func (o output) settle(ctx context.Context, err error) (Result, error) {
 	if cerr := ctx.Err(); cerr != nil {
 		return Result{}, cerr
 	}
 	var r *refusal
 	if errors.As(err, &r) {
 		if r.diags != nil {
-			return refuseWith(req, r.diags...), nil
+			return o.refuseWith(r.diags...), nil
 		}
-		return refuse(req, r.msg), nil
+		return o.refuse(r.msg), nil
 	}
 	return Result{}, err
 }
 
 // refuse explains why there is no verdict. A GitLab refusal is text only, since a report would read as a clean run;
 // GitHub annotates it as an error.
-func refuse(req Request, msgs ...string) Result {
+func (o output) refuse(msgs ...string) Result {
 	ds := make([]diag.Diagnostic, len(msgs))
 	for i, m := range msgs {
 		ds[i] = diag.Diagnostic{Kind: diag.Failure, Sev: diag.Error, Msg: m}
 	}
-	return refuseWith(req, ds...)
+	return o.refuseWith(ds...)
 }
 
 // refuseWith is refuse for failures that already carry the file and rule they concern.
-func refuseWith(req Request, ds ...diag.Diagnostic) Result {
-	if req.Format == diag.GitLab {
-		req.Format = diag.Text
+func (o output) refuseWith(ds ...diag.Diagnostic) Result {
+	if o.format == diag.GitLab {
+		o.format = diag.Text
 	}
-	return render(req, 2, ds, "")
+	return o.verdict(2, ds, "")
 }
 
-func render(req Request, exit int, ds []diag.Diagnostic, summary string) Result {
+// verdict renders ds and summary in the format of o, with the given exit code.
+func (o output) verdict(exit int, ds []diag.Diagnostic, summary string) Result {
 	shown := ds
-	if req.root != "" {
+	if o.root != "" {
 		shown = make([]diag.Diagnostic, len(ds))
 		for i, d := range ds {
 			if d.File != "" && d.Path == "" {
-				d.Path = req.root + d.File
+				d.Path = o.root + d.File
 			}
 			shown[i] = d
 		}
 	}
-	out, files := diag.Render(shown, summary, req.Format)
-	if req.stepSummary != "" {
-		files = append(files, diag.File{Path: req.stepSummary, Data: diag.StepSummary(shown, summary), Append: true})
+	out, files := diag.Render(shown, summary, o.format)
+	if o.stepSummary != "" {
+		files = append(files, diag.File{Path: o.stepSummary, Data: diag.StepSummary(shown, summary), Append: true})
 	}
 	return Result{Exit: exit, Out: out, Files: files, Diags: ds}
 }

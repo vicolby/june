@@ -124,7 +124,7 @@ func TestScanAnchorsAtFirstLine(t *testing.T) {
 	}
 	var have []at
 	for _, m := range got.Matches {
-		if m.Rule != "LST01" || m.Severity != "error" || !strings.Contains(m.Msg, "Fix: use a tuple") {
+		if m.Rule != "LST01" || !m.Fails || !strings.Contains(m.Msg, "Fix: use a tuple") {
 			t.Errorf("match = %+v, want rule LST01, severity error and the message", m)
 		}
 		have = append(have, at{m.File, m.Line, m.Col})

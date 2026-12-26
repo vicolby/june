@@ -15,6 +15,7 @@ import (
 
 	"github.com/vicolby/june/internal/diag"
 	"github.com/vicolby/june/internal/rules"
+	structurepkg "github.com/vicolby/june/internal/structure"
 )
 
 // pathChanges are the paths a change added or deleted, relative to the repository root. A supplied list names them with
@@ -31,7 +32,7 @@ type structureVerdict struct {
 // judgeStructure evaluates the structure rules over the files that exist after the change and the paths it added or deleted.
 // Only changes below the working directory and outside the excluded paths count, as for every other rule.
 // A refusal is a complete "<cause>. Fix: <instruction>" sentence.
-func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc scope, skip *excluder, rs *rules.RuleSet) (structureVerdict, error) {
+func judgeStructure(ctx context.Context, env Env, proj project, legacy bool, sc scope, skip *excluder, rs *rules.RuleSet) (structureVerdict, error) {
 	var v structureVerdict
 	files, paths := sc.files, sc.paths
 	var unlisted []string
@@ -46,14 +47,14 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 		rel, ok := strings.CutPrefix(p, proj.prefix)
 		return ok && !skip.excluded(rel)
 	}
-	found, checked := rs.Structure(files, unlisted, paths.added, paths.deleted, inScope)
+	found, checked := rs.Structure(structurepkg.NewTree(files, unlisted), structurepkg.Changes{Added: paths.added, Deleted: paths.deleted, InScope: inScope})
 	v.checked = checked
 	for _, f := range found {
 		d := diag.Diagnostic{
 			File: skip.fromRoot(f.Path), Path: f.Path, Line: 1, Col: 1, Code: f.Rule, Sev: diag.Warning, Kind: diag.Finding,
 			Msg: f.Msg, Authored: f.Authored, Note: f.Note, URL: f.URL,
 		}
-		if f.Legacy && (f.Unknown || !req.Legacy || !inScope(f.Path)) {
+		if f.Legacy && (f.Unknown || !legacy || !inScope(f.Path)) {
 			continue
 		}
 		if f.Unknown {
@@ -62,7 +63,7 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 		if f.Legacy {
 			d.Kind, d.Note, d.URL = diag.Legacy, "", ""
 			v.legacy++
-		} else if f.Severity == "error" {
+		} else if f.Fails {
 			d.Sev = diag.Error
 			v.errs++
 		} else {

@@ -466,7 +466,7 @@ func TestInitGuidanceForPreservedRules(t *testing.T) {
 }
 
 func TestInitRefusesUnavailableRepositoryOrProvider(t *testing.T) {
-	for _, ci := range []string{"", "unknown"} {
+	for _, ci := range []check.CIProvider{"", "unknown"} {
 		env := check.Env{Dir: t.TempDir()}
 		if ci != "" {
 			git(t, env.Dir, "init", "-q", "-b", "main")

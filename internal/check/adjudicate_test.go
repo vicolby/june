@@ -12,7 +12,7 @@ import (
 const pyFile = "app.py"
 
 func match(line int, severity string) rules.Match {
-	return rules.Match{File: pyFile, Line: line, Col: 1, Rule: "r1", Severity: severity, Msg: "r1 message"}
+	return rules.Match{File: pyFile, Line: line, Col: 1, Rule: "r1", Fails: severity == "error", Msg: "r1 message"}
 }
 
 func optOut(line int, rule, reason, problem string) rules.OptOut {

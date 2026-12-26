@@ -40,7 +40,7 @@ func TestSettle(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := settle(tt.ctx, Request{Format: diag.Text}, tt.err)
+			got, err := output{format: diag.Text}.settle(tt.ctx, tt.err)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("settle error = %v, want %v", err, tt.wantErr)
 			}

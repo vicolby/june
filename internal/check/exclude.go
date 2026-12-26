@@ -125,9 +125,9 @@ func sameDir(a, b string) bool {
 	return err1 == nil && err2 == nil && left == right
 }
 
-// excludes builds the filter that keeps paths out of the check: the config's globs, the request's own, and the narrowing to its paths.
+// excludes builds the filter that keeps paths out of the check: the config's globs, the exclude globs given, and the narrowing to paths.
 // A refusal is a complete "<cause>. Fix: <instruction>" sentence.
-func excludes(env Env, p project, req Request) (*excluder, error) {
+func excludes(env Env, p project, exclude, paths []string) (*excluder, error) {
 	ex := &excluder{}
 	for _, g := range p.cfg.Exclude {
 		seg, ok := pathglob.Parse(g)
@@ -139,7 +139,7 @@ func excludes(env Env, p project, req Request) (*excluder, error) {
 	if p.prefix != "" {
 		ex.prefix = strings.Split(strings.TrimSuffix(p.prefix, "/"), "/")
 	}
-	for _, g := range req.Exclude {
+	for _, g := range exclude {
 		seg, ok := pathglob.Parse(g)
 		if !ok {
 			return nil, badGlob(g)
@@ -147,7 +147,7 @@ func excludes(env Env, p project, req Request) (*excluder, error) {
 		ex.globs = append(ex.globs, seg)
 	}
 	all := false
-	for _, arg := range req.Paths {
+	for _, arg := range paths {
 		if filepath.IsAbs(arg) {
 			return nil, refusef("the path %q is not relative to the working directory. Fix: pass a path relative to the working directory", arg)
 		}

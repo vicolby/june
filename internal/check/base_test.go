@@ -69,7 +69,7 @@ func TestChooseBaseFollowsTheDocumentedOrder(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := chooseBase(tc.ci, Request{Base: tc.base}, config{Base: tc.cfg})
+			got, err := chooseBase(tc.ci, tc.base, config{Base: tc.cfg})
 			if err != nil {
 				t.Fatalf("chooseBase = %v", err)
 			}
@@ -99,7 +99,7 @@ func TestChooseBaseRefuses(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := chooseBase(tc.ci, Request{Base: tc.base}, config{Base: tc.cfg})
+			_, err := chooseBase(tc.ci, tc.base, config{Base: tc.cfg})
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("chooseBase = %v, want a base", err)
@@ -116,7 +116,7 @@ func TestChooseBaseRefuses(t *testing.T) {
 
 func TestChooseBaseOnlyAPushIsRefusedWithNothingToInfer(t *testing.T) {
 	t.Parallel()
-	_, err := chooseBase(ciContext{github: true, event: "push"}, Request{}, config{})
+	_, err := chooseBase(ciContext{github: true, event: "push"}, "", config{})
 	if !errors.Is(err, errPushNoBase) {
 		t.Errorf("chooseBase error = %v, want errPushNoBase", err)
 	}

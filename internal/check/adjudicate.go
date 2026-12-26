@@ -161,7 +161,7 @@ func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 			continue
 		}
 		sev := diag.Warning
-		if m.Severity == "error" {
+		if m.Fails {
 			sev = diag.Error
 			v.exit = 1
 			v.counts.errs++

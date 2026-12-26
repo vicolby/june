@@ -87,9 +87,10 @@ type entry struct {
 
 // structureEntry is a structure rule and what a finding of it says.
 type structureEntry struct {
-	rule              *structure.Rule
-	severity, message string
-	examples          structureExamples
+	rule     *structure.Rule
+	message  string
+	fails    bool
+	examples structureExamples
 }
 
 type structureExamples struct {
@@ -135,9 +136,10 @@ type RuleSet struct {
 
 // structureRule is a verified structure rule with the words of its findings.
 type structureRule struct {
-	id, severity, message string
-	meta                  ruleMeta
-	rule                  *structure.Rule
+	id, message string
+	fails       bool
+	meta        ruleMeta
+	rule        *structure.Rule
 }
 
 // Rules is the number of rules that were verified.
@@ -155,9 +157,10 @@ func (rs *RuleSet) HasStructure() bool { return len(rs.structure) > 0 }
 // StructureFinding is one violation of a structure rule.
 type StructureFinding struct {
 	// Path is the repository-root path the finding attaches to, without a trailing slash.
-	Path     string
-	Rule     string
-	Severity string
+	Path string
+	Rule string
+	// Fails is true when the rule has error severity, so a violation that the change caused fails the check.
+	Fails bool
 	// Msg is what is wrong, in june's words, then the rule's own message. When Unknown, it is only why june cannot tell.
 	Msg string
 	// Authored is the part of Msg that people wrote: the rule's message and the entry it is about.
@@ -170,13 +173,10 @@ type StructureFinding struct {
 	Unknown bool
 }
 
-// Structure judges every structure rule over the files that exist after a change, given the paths the change added and
-// deleted. unlisted are directories that exist but whose entries cannot be listed. All paths are slash-separated and
-// relative to the repository root. checked counts the directories the change
+// Structure judges every structure rule over the tree of files that exist after a change, given the paths the change added and
+// deleted. All paths are slash-separated and relative to the repository root. checked counts the directories the change
 // touched, over all rules. Findings are sorted by rule, then path.
-func (rs *RuleSet) Structure(files, unlisted, added, deleted []string, inScope func(string) bool) (findings []StructureFinding, checked int) {
-	tree := structure.NewTree(files, unlisted)
-	changes := structure.Changes{Added: added, Deleted: deleted, InScope: inScope}
+func (rs *RuleSet) Structure(tree *structure.Tree, changes structure.Changes) (findings []StructureFinding, checked int) {
 	for _, r := range rs.structure {
 		found, n := r.rule.Check(tree, changes)
 		checked += n
@@ -186,7 +186,7 @@ func (rs *RuleSet) Structure(files, unlisted, added, deleted []string, inScope f
 				msg = f.Detail()
 			}
 			findings = append(findings, StructureFinding{
-				Path: f.Path, Rule: r.id, Severity: r.severity, Msg: msg,
+				Path: f.Path, Rule: r.id, Fails: r.fails, Msg: msg,
 				Authored: r.message + "\x00" + f.Entry(), Note: r.meta.note, URL: r.meta.url, Legacy: f.Legacy, Unknown: f.Unknown,
 			})
 		}
@@ -206,8 +206,9 @@ type Match struct {
 	File      string
 	Line, Col int
 	Rule      string
-	Severity  string
-	Msg       string
+	// Fails is true when the rule has error severity.
+	Fails bool
+	Msg   string
 	// Note and URL are the rule's note and url fields, empty when it has none.
 	Note, URL string
 }
@@ -228,6 +229,12 @@ type ParseError struct {
 	File     string
 	From, To int
 }
+
+// The two severities a rule may have. Only an error fails a check.
+const (
+	severityError   = "error"
+	severityWarning = "warning"
+)
 
 // reservedPrefix starts every id june keeps for itself, compared ignoring case. Its own diagnostics, such as june/encoding,
 // are reported under codes in this namespace, so a rule of the user's can never be mistaken for them.
@@ -439,7 +446,7 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 		meta[e.id] = e.meta
 		total += e.exampleCount()
 		if e.sx != nil {
-			structural = append(structural, structureRule{id: e.id, severity: e.sx.severity, message: e.sx.message, meta: e.meta, rule: e.sx.rule})
+			structural = append(structural, structureRule{id: e.id, fails: e.sx.fails, message: e.sx.message, meta: e.meta, rule: e.sx.rule})
 			continue
 		}
 		docs = append(docs, ruleSource{id: e.id, text: e.doc})
@@ -597,7 +604,7 @@ func (rs *RuleSet) Scan(ctx context.Context, root, at string, files []string) (S
 		meta := rs.meta[m.RuleID]
 		all = append(all, found{i, Match{
 			File: py[i], Line: m.Range.Start.Line + 1, Col: m.Range.Start.Column + 1,
-			Rule: m.RuleID, Severity: m.Severity, Msg: m.Message, Note: meta.note, URL: meta.url,
+			Rule: m.RuleID, Fails: m.Severity == severityError, Msg: m.Message, Note: meta.note, URL: meta.url,
 		}})
 	}
 	// ast-grep scans files on a thread pool, so its stream has no stable order.
@@ -958,7 +965,7 @@ func readRule(dir, name string) (entry, []Fault) {
 		for severity.Kind == yaml.AliasNode {
 			severity = *severity.Alias
 		}
-		sx = &structureEntry{rule: rule, severity: severity.Value, message: doc.Message}
+		sx = &structureEntry{rule: rule, fails: severity.Value == severityError, message: doc.Message}
 	}
 
 	sidecar := filepath.Join(testsDir, doc.ID+"-test.yml")
@@ -1043,7 +1050,7 @@ func severityFault(name string, doc ruleDoc) (Fault, bool) {
 		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has no severity, so it could never fail a check", doc.ID), Fix: fix}, false
 	case node.Kind != yaml.ScalarNode:
 		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has a severity that is not a string, which june does not accept", doc.ID), Fix: fix}, false
-	case node.Value != "error" && node.Value != "warning":
+	case node.Value != severityError && node.Value != severityWarning:
 		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has severity %q, which june does not accept", doc.ID, node.Value), Fix: fix}, false
 	}
 	return Fault{}, true

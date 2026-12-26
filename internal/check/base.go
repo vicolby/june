@@ -83,8 +83,8 @@ var errPushNoBase = refusef("a push event has no pull request base, so the touch
 // Pre-commit's staged diff comes after the merge request base and the config base is skipped under pre-commit,
 // so what the README lists as "staged diff, then config" is the same order.
 // A GitHub push event reaches step 7 with nothing to infer from and is refused.
-func chooseBase(ci ciContext, req Request, cfg config) (baseChoice, error) {
-	choice, err := chooseNamedBase(ci, req, cfg)
+func chooseBase(ci ciContext, base string, cfg config) (baseChoice, error) {
+	choice, err := chooseNamedBase(ci, base, cfg)
 	if err != nil {
 		return baseChoice{}, err
 	}
@@ -97,9 +97,9 @@ func chooseBase(ci ciContext, req Request, cfg config) (baseChoice, error) {
 	return choice, nil
 }
 
-func chooseNamedBase(ci ciContext, req Request, cfg config) (baseChoice, error) {
-	if req.Base != "" {
-		return baseChoice{ref: req.Base, source: sourceFlag}, nil
+func chooseNamedBase(ci ciContext, base string, cfg config) (baseChoice, error) {
+	if base != "" {
+		return baseChoice{ref: base, source: sourceFlag}, nil
 	}
 	if ci.preCommitRange() {
 		return baseChoice{ref: ci.preCommitFrom, source: sourceRefs, toRef: ci.preCommitTo}, nil
@@ -129,8 +129,8 @@ func chooseNamedBase(ci ciContext, req Request, cfg config) (baseChoice, error) 
 // resolveBase is chooseBase plus the three answers only git has: that the directory is a work tree, the
 // commit a merged-results merge request pipeline judges from, and the upstream or default branch of a bare run.
 // A refusal is a complete "<cause>. Fix: <instruction>" sentence.
-func resolveBase(ctx context.Context, env Env, ci ciContext, req Request, cfg config) (baseChoice, error) {
-	choice, err := chooseBase(ci, req, cfg)
+func resolveBase(ctx context.Context, env Env, ci ciContext, base string, cfg config) (baseChoice, error) {
+	choice, err := chooseBase(ci, base, cfg)
 	if err != nil && !errors.Is(err, errPushNoBase) {
 		return baseChoice{}, err
 	}

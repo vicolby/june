@@ -671,14 +671,14 @@ func TestRunFromSubdirectoryUsesRelativePaths(t *testing.T) {
 	expect(t, against(t, sub, "main"), 1, "app.py:1:9: "+py012)
 }
 
-func TestChangedWinsOverBase(t *testing.T) {
+func TestBaseRefusesChangedLines(t *testing.T) {
 	t.Parallel()
 	env := repo(t, map[string]string{"app.py": old})
 	res, err := check.Change(context.Background(), env, check.Request{Base: "main", Changed: strings.NewReader("app.py:1\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	expect(t, res, 1, "app.py:1:9: "+py012)
+	refused(t, res, "june: error: --base has no effect on --changed-lines, which already names the touched lines. Fix: drop --base, or drop --changed-lines to let june read git\n")
 }
 
 func TestBaseRefusals(t *testing.T) {
