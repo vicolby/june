@@ -1,0 +1,5 @@
+id: NOUTILS
+kind: structure
+severity: error
+message: "A module is named after what it holds. Fix: rename utils.py after its contents."
+forbid: ["utils.py"]

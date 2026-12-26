@@ -3,7 +3,8 @@
 #
 #   structure.sh   verify the rules, then judge three changes against main: a new module that misses
 #                  service.py fails, an old module that misses files and is not touched does not, and
-#                  a deleted required file fails. The same deletion is judged from a supplied list.
+#                  a deleted required file fails. The same deletion is judged from a supplied list. A forbidden
+#                  name is judged per added path: a new utils.py fails, an old one never does.
 #
 # JUNE is the binary to run (default: june on PATH).
 set -eu
@@ -36,8 +37,9 @@ git -C "$dir" config commit.gpgsign false
 mkdir -p "$dir/.june"
 cp -R "$here/structure" "$dir/.june/rules"
 
-# main: one complete module, and an old module that already breaks the layout.
+# main: one complete module, and an old module that already breaks the layout and holds a utils.py.
 mkdir -p "$dir/app/orders" "$dir/tests/orders" "$dir/app/legacy_billing"
+: > "$dir/app/legacy_billing/utils.py"
 : > "$dir/app/main.py"
 for f in routes schemas service; do : > "$dir/app/orders/$f.py"; done
 : > "$dir/tests/orders/test_service.py"
@@ -46,7 +48,7 @@ git -C "$dir" add -A
 git -C "$dir" commit -q -m base
 
 expect_exit 0 verify
-grep -q 'verified 2 rules, 6 examples' "$out" || fail "verify did not count the structure rules and examples"
+grep -q 'verified 3 rules, 9 examples' "$out" || fail "verify did not count the structure rules and examples"
 
 # A new module without service.py fails. The old module is not touched and stays quiet.
 git -C "$dir" checkout -q -b new-module
@@ -86,5 +88,32 @@ printf 'app/orders/service.py:deleted\n' > "$dir/changed.txt"
 expect_exit 1 --changed-lines changed.txt
 grep -q '^app/orders:1:1: LAYOUT01 missing app/orders/service.py\.' "$out" || fail "the supplied deletion was not reported"
 expect_exit 0 --changed-lines /dev/null
+
+# A new utils.py fails, at any depth and at the repository root, and is reported on the added path.
+git -C "$dir" checkout -q -f -b new-utils main
+: > "$dir/app/orders/utils.py"
+: > "$dir/utils.py"
+git -C "$dir" add -A
+git -C "$dir" commit -q -m utils
+expect_exit 1 --base main
+grep -q '^app/orders/utils.py:1:1: NOUTILS forbidden app/orders/utils.py\.' "$out" || fail "the new nested utils.py was not reported"
+grep -q '^utils.py:1:1: NOUTILS forbidden utils.py\.' "$out" || fail "the new root utils.py was not reported"
+grep -q 'legacy_billing' "$out" && fail "the old utils.py was reported"
+grep -q LAYOUT "$out" && fail "a layout rule reported on a change that only adds utils.py"
+
+# An old utils.py never fails, even when its module is touched. --legacy lists it as information only.
+git -C "$dir" checkout -q -f -b old-utils main
+echo 'x = 1' >> "$dir/app/legacy_billing/utils.py"
+git -C "$dir" commit -q -a -m edit
+expect_exit 0 --base main
+grep -q NOUTILS "$out" && fail "an old utils.py was reported"
+expect_exit 0 --base main --legacy
+grep -q '^legacy: app/legacy_billing/utils.py:1:1: NOUTILS forbidden app/legacy_billing/utils.py' "$out" || fail "--legacy did not list the old utils.py"
+
+# The same finding from a supplied list.
+printf 'app/orders/utils.py:added\n' > "$dir/changed.txt"
+: > "$dir/app/orders/utils.py"
+expect_exit 1 --changed-lines changed.txt
+grep -q '^app/orders/utils.py:1:1: NOUTILS forbidden app/orders/utils.py\.' "$out" || fail "the supplied utils.py was not reported"
 
 echo "structure.sh: ok"

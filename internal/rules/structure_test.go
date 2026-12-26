@@ -258,3 +258,90 @@ func TestStructureOnlyRulesValidateUtilities(t *testing.T) {
 		}
 	}
 }
+
+const forbidRule = `id: NOUTILS
+kind: structure
+severity: error
+message: "Name the module after what it holds. Fix: rename it."
+forbid: ["utils.py", "helpers.py"]
+`
+
+const forbidExamples = `id: NOUTILS
+valid:
+  - [app/orders/service.py]
+invalid:
+  - [app/orders/service.py, app/utils.py]
+  - [utils.py]
+  - [app/orders/helpers.py]
+`
+
+func TestLoadForbidRuleWithoutMatchCountsItAndItsExamples(t *testing.T) {
+	rs, faults := loadDir(t, map[string]string{"NOUTILS.yml": forbidRule, "rule-tests/NOUTILS-test.yml": forbidExamples})
+	if len(faults) != 0 || rs == nil {
+		t.Fatalf("Load = %v, %v, want a rule set", rs, faults)
+	}
+	if rs.Rules() != 1 || rs.Examples() != 4 || !rs.HasStructure() {
+		t.Errorf("Rules, Examples, HasStructure = %d, %d, %v, want 1, 4, true", rs.Rules(), rs.Examples(), rs.HasStructure())
+	}
+}
+
+func TestLoadNamesTheForbidExampleThatMisbehaves(t *testing.T) {
+	examples := "id: NOUTILS\nvalid:\n  - [app/utils.py]\ninvalid:\n  - [app/service.py]\n"
+	_, faults := loadDir(t, map[string]string{"NOUTILS.yml": forbidRule, "rule-tests/NOUTILS-test.yml": examples})
+	if len(faults) != 2 {
+		t.Fatalf("faults = %+v, want 2", faults)
+	}
+	if want := `rule NOUTILS valid example #1 "app/utils.py" is reported by the rule (forbidden app/utils.py)`; faults[0].Cause != want {
+		t.Errorf("fault 0 cause = %q, want %q", faults[0].Cause, want)
+	}
+	if want := `rule NOUTILS invalid example #1 "app/service.py" is not reported by the rule`; faults[1].Cause != want {
+		t.Errorf("fault 1 cause = %q, want %q", faults[1].Cause, want)
+	}
+}
+
+func TestLoadRefusesBadForbidRulesByName(t *testing.T) {
+	for name, c := range map[string]struct{ forbid, cause string }{
+		"empty list":      {"forbid: []", "an empty forbid"},
+		"not a list":      {"forbid: utils.py", "a forbid that is not a list"},
+		"empty entry":     {`forbid: [""]`, `a forbid entry ""`},
+		"slash only":      {`forbid: ["/"]`, `a forbid entry "/"`},
+		"path with slash": {`forbid: ["a/b.py"]`, `a forbid entry "a/b.py"`},
+		"directory":       {`forbid: ["legacy/"]`, `a forbid entry "legacy/"`},
+		"wildcard":        {`forbid: ["*_helpers.py"]`, `a forbid entry "*_helpers.py"`},
+		"with require":    {"forbid: [utils.py]\nrequire: [a.py]", "require, allow or extra but no match"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rule := strings.Replace(forbidRule, `forbid: ["utils.py", "helpers.py"]`, c.forbid, 1)
+			rs, faults := loadDir(t, map[string]string{"NOUTILS.yml": rule, "rule-tests/NOUTILS-test.yml": forbidExamples})
+			if rs != nil || len(faults) == 0 {
+				t.Fatalf("Load = %v, %v, want faults", rs, faults)
+			}
+			if f := faults[0]; pathOf(f) != "NOUTILS.yml" || f.Rule != "NOUTILS" || !strings.Contains(f.Cause, c.cause) || f.Fix == "" {
+				t.Errorf("fault = %+v, want path NOUTILS.yml and cause containing %q", f, c.cause)
+			}
+		})
+	}
+}
+
+func TestForbidFindingsCarryTheRulesWords(t *testing.T) {
+	rs, faults := loadDir(t, map[string]string{"NOUTILS.yml": forbidRule, "rule-tests/NOUTILS-test.yml": forbidExamples})
+	if rs == nil {
+		t.Fatal(faults)
+	}
+	tree := structure.NewTree([]string{"app/utils.py", "old/utils.py"}, nil)
+	got, checked := rs.Structure(tree, structure.Changes{Added: []string{"app/utils.py"}})
+	if checked != 1 || len(got) != 2 {
+		t.Fatalf("checked = %d, findings = %+v, want 1 and 2 findings", checked, got)
+	}
+	want := rules.StructureFinding{
+		Path: "app/utils.py", Rule: "NOUTILS", Fails: true,
+		Msg:      "forbidden app/utils.py. Name the module after what it holds. Fix: rename it.",
+		Authored: "Name the module after what it holds. Fix: rename it.\x00app/utils.py",
+	}
+	if got[0] != want {
+		t.Errorf("first finding =\n%+v\nwant\n%+v", got[0], want)
+	}
+	if !got[1].Legacy || got[1].Path != "old/utils.py" {
+		t.Errorf("second finding = %+v, want the legacy one for old/utils.py", got[1])
+	}
+}

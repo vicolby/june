@@ -104,6 +104,7 @@ invalid:
 - To fail on stray files, add `extra: error` and list what else may be there in `allow`: `allow: [__init__.py, "*/"]` for a folder that holds a file and module folders. Only an entry the change adds fails, so adopting the rule needs no cleanup.
 - There is no opt-out comment for a path. Use `ignores`, a list of globs relative to the repository root, such as `ignores: [app/core, "app/**/internal"]`.
 - Cover the edge cases with examples: a module with every file (valid), one missing each required entry (invalid), the ignored folder (valid).
+- To forbid a file name, add `forbid`, a list of exact file names: `forbid: [utils.py, helpers.py]`. It matches the last segment of a file's path at any depth, without wildcards, and never a directory, and a rule with only `forbid` needs no `match` and covers the whole repository; `match` and `ignores` narrow it to a subtree. Only a path the change adds can fail (a rename counts as an add), so an old `utils.py` needs no cleanup. Its examples list paths as well, all new: for `forbid: ["utils.py"]`, `[app/orders/service.py]` is valid and `[app/orders/service.py, app/utils.py]` and `[utils.py]` are invalid.
 
 `june verify --rule LAYOUT01 --format json` reports a misbehaving example the same way as for an ast-grep rule: the examples file, the rule and `example` with its `list` and `index`. A valid example that the rule reports names the first finding in its message, such as `is reported by the rule (missing app/orders/service.py)`.
 
@@ -151,5 +152,7 @@ Exit 0. Then it runs `june verify` for all rules, and `june --base main` to see 
 | `rule X has the key "fix", which june does not use` | Remove the key; put the correction in `message`. |
 | `rule X has a match "..." that ...` | A structure rule's `match` is a repository-root directory path of literal names and whole-segment `{name}` captures. |
 | `rule X has kind "...", which june does not accept` | `kind: structure` is the only `kind` june reads; remove it for an ast-grep rule. |
+| `rule X has a forbid entry "..." that is not one file name` | A `forbid` entry is the exact name of a file, such as `utils.py`: not a path (`"a/b.py"`), not a directory (`"legacy/"`), and without wildcards (`*`, `?`, `[`, `]`, `\`). An empty `forbid` list is refused too. |
+| `rule X has require, allow or extra but no match` | Only a rule with just `forbid` may omit `match`; set `match` for `require`, `allow` and `extra`. |
 
 An explicit rules directory outside the working directory is named as you spelled it. An automatically selected directory outside the working directory is named with its absolute path.

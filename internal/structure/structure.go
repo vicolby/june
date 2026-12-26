@@ -18,8 +18,8 @@ import (
 	"github.com/vicolby/june/internal/pathglob"
 )
 
-// Keys are the top-level keys of a structure rule document. The first seven are shared with ordinary rules.
-var Keys = []string{"id", "kind", "severity", "message", "note", "url", "match", "ignores", "require", "allow", "extra"}
+// Keys are the top-level keys of a structure rule document. The first six are shared with ordinary rules.
+var Keys = []string{"id", "kind", "severity", "message", "note", "url", "match", "ignores", "require", "allow", "extra", "forbid"}
 
 // Kind is the value of the kind key that makes a rule document a structure rule.
 const Kind = "structure"
@@ -29,10 +29,11 @@ type Error struct{ Cause, Fix string }
 
 // Rule is a parsed structure rule. Its zero value is not usable; get one from Parse.
 type Rule struct {
-	match   []segment
+	match   []segment // empty when only forbid is set: the rule then covers the whole repository
 	ignores [][]string
 	require []requirement
 	allow   []allowed
+	forbid  []string // file names compared literally against the last segment of a path
 	extra   bool
 }
 
@@ -61,6 +62,7 @@ type document struct {
 	Require yaml.Node `yaml:"require"`
 	Allow   yaml.Node `yaml:"allow"`
 	Extra   yaml.Node `yaml:"extra"`
+	Forbid  yaml.Node `yaml:"forbid"`
 }
 
 // Parse reads the structure keys of a rule document. The shared keys (id, severity, message, note, url) are the caller's.
@@ -70,13 +72,20 @@ func Parse(raw []byte) (*Rule, *Error) {
 		return nil, &Error{"is not a valid structure rule", "keep one YAML mapping with the keys " + strings.Join(Keys, ", ")}
 	}
 	r := &Rule{}
-	text, ok := scalar(doc.Match)
-	if !ok || strings.TrimSpace(text) == "" {
-		return nil, &Error{"has no match, or a match that is not a directory path", "set match to a repository-root directory path such as app/{module}/"}
-	}
-	var bad *Error
-	if r.match, bad = parseMatch(text); bad != nil {
-		return nil, bad
+	// Only forbid can cover the whole repository: it is judged per added path and so needs no matched directory.
+	if doc.Match.Kind == 0 && doc.Forbid.Kind != 0 {
+		if doc.Require.Kind != 0 || doc.Allow.Kind != 0 || doc.Extra.Kind != 0 {
+			return nil, &Error{"has require, allow or extra but no match", "set match to the directory they judge, such as app/{module}/; only forbid may omit match and then covers the whole repository"}
+		}
+	} else {
+		text, ok := scalar(doc.Match)
+		if !ok || strings.TrimSpace(text) == "" {
+			return nil, &Error{"has no match, or a match that is not a directory path", "set match to a repository-root directory path such as app/{module}/"}
+		}
+		var bad *Error
+		if r.match, bad = parseMatch(text); bad != nil {
+			return nil, bad
+		}
 	}
 	bound := map[string]bool{}
 	for _, s := range r.match {
@@ -118,6 +127,21 @@ func Parse(raw []byte) (*Rule, *Error) {
 		}
 		r.allow = append(r.allow, allowed{pattern, dir})
 	}
+	if doc.Forbid.Kind != 0 {
+		list, ok := strList(doc.Forbid)
+		switch {
+		case !ok:
+			return nil, &Error{"has a forbid that is not a list of file names", "write forbid as a list of file names such as [utils.py]"}
+		case len(list) == 0:
+			return nil, &Error{"has an empty forbid, which forbids nothing", "list the file names to forbid such as [utils.py], or remove forbid"}
+		}
+		for _, name := range list {
+			if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, `/*?[]\`) {
+				return nil, &Error{fmt.Sprintf("has a forbid entry %q that is not one file name", name), "write the exact name of a file, without a / or a wildcard, such as utils.py; it is forbidden at any depth"}
+			}
+			r.forbid = append(r.forbid, name)
+		}
+	}
 	if extra, set := scalar(doc.Extra); doc.Extra.Kind != 0 && (!set || extra != "error") {
 		return nil, &Error{"has an extra that is not error", "write extra: error to fail on files that are neither required nor allowed, or remove it"}
 	}
@@ -125,8 +149,8 @@ func Parse(raw []byte) (*Rule, *Error) {
 	if len(r.allow) > 0 && !r.extra {
 		return nil, &Error{"has an allow without extra: error, so allow would change nothing", "add extra: error, or remove allow"}
 	}
-	if len(r.require) == 0 && !r.extra {
-		return nil, &Error{"has nothing to enforce: it needs require or extra", "list the paths every matched directory must hold under require, or set extra: error with an allow list"}
+	if len(r.require) == 0 && !r.extra && len(r.forbid) == 0 {
+		return nil, &Error{"has nothing to enforce: it needs require, extra or forbid", "list the paths every matched directory must hold under require, set extra: error with an allow list, or list the names to forbid under forbid"}
 	}
 	return r, nil
 }
@@ -224,13 +248,17 @@ type Changes struct {
 // Finding is one violation of a rule.
 type Finding struct {
 	// Path is where the finding attaches, relative to the repository root, without a trailing slash:
-	// the matched directory when a required entry is missing, else the changed path of an entry that is not allowed.
+	// the matched directory when a required entry is missing, else the changed path of an entry that is not allowed
+	// or whose name is forbidden.
 	Path string
 	// Missing is the required path that does not exist, relative to the repository root, with a trailing slash for a directory.
 	Missing string
 	// Unexpected is the entry of the matched directory that is neither required nor allowed, relative to the
-	// repository root, with a trailing slash for a directory. Exactly one of Missing and Unexpected is set.
+	// repository root, with a trailing slash for a directory.
 	Unexpected string
+	// Forbidden is the file whose name the rule forbids, relative to the repository root.
+	// Exactly one of Missing, Unexpected and Forbidden is set.
+	Forbidden string
 	// Legacy is true when the change did not cause the violation: the directory was not touched, or the entry was not added.
 	Legacy bool
 	// Unknown is true when the tree cannot tell whether this is a violation, because a directory whose entries cannot be
@@ -238,7 +266,7 @@ type Finding struct {
 	Unknown bool
 }
 
-// Detail says what is wrong, in june's words: "missing app/orders/service.py" or "unexpected app/helpers.py".
+// Detail says what is wrong, in june's words: "missing app/orders/service.py", "unexpected app/helpers.py" or "forbidden app/utils.py".
 func (f Finding) Detail() string {
 	switch {
 	case f.Unknown && f.Missing != "":
@@ -247,12 +275,14 @@ func (f Finding) Detail() string {
 		return "cannot tell whether " + f.Unexpected + " existed before the change"
 	case f.Missing != "":
 		return "missing " + f.Missing
+	case f.Forbidden != "":
+		return "forbidden " + f.Forbidden
 	}
 	return "unexpected " + f.Unexpected
 }
 
 // Entry is the repository-root path the finding is about, as the rule's author would spell it.
-func (f Finding) Entry() string { return cmp.Or(f.Missing, f.Unexpected) }
+func (f Finding) Entry() string { return cmp.Or(f.Missing, f.Forbidden, f.Unexpected) }
 
 // Tree is the entries of a repository after a change.
 type Tree struct{ root *node }
@@ -437,6 +467,14 @@ func index(t *Tree, c Changes) changed {
 // every finding in a directory the change did not touch is legacy. Findings are sorted.
 func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 	ch := index(t, c)
+	if len(r.match) == 0 {
+		if len(ch.touched) > 0 {
+			checked = 1
+		}
+		findings = r.forbidden(t.root, "", ch)
+		sortFindings(findings)
+		return findings, checked
+	}
 	t.root.walk(r.match, "", map[string]string{}, func(dir string, n *node, binds map[string]string) {
 		if r.ignored(dir) {
 			return
@@ -445,6 +483,7 @@ func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 		if touched {
 			checked++
 		}
+		findings = append(findings, r.forbidden(n, dir, ch)...)
 		inside := map[string]bool{}
 		for _, req := range r.require {
 			abs := resolve(req, dir, binds)
@@ -481,6 +520,11 @@ func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 			findings = append(findings, f)
 		}
 	})
+	sortFindings(findings)
+	return findings, checked
+}
+
+func sortFindings(findings []Finding) {
 	sort.SliceStable(findings, func(i, j int) bool {
 		a, b := findings[i], findings[j]
 		if a.Path != b.Path {
@@ -488,7 +532,28 @@ func (r *Rule) Check(t *Tree, c Changes) (findings []Finding, checked int) {
 		}
 		return a.Entry() < b.Entry()
 	})
-	return findings, checked
+}
+
+// forbidden finds the files below dir, at any depth, whose name the rule forbids. A file the change added fails;
+// any other is legacy. Ignored paths are skipped with everything below them.
+func (r *Rule) forbidden(dir *node, base string, ch changed) []Finding {
+	if len(r.forbid) == 0 {
+		return nil
+	}
+	var out []Finding
+	for _, name := range dir.names() {
+		kid := dir.kids[name]
+		p := join(base, name)
+		if r.ignored(p) {
+			continue
+		}
+		if kid.isDir() {
+			out = append(out, r.forbidden(kid, p, ch)...)
+		} else if slices.Contains(r.forbid, name) {
+			out = append(out, Finding{Path: p, Forbidden: p, Legacy: ch.firstAdded[p] == ""})
+		}
+	}
+	return out
 }
 
 func (r *Rule) ignored(dir string) bool {

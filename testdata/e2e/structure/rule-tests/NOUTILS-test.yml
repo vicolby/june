@@ -1,0 +1,6 @@
+id: NOUTILS
+valid:
+  - [app/orders/service.py]
+invalid:
+  - [app/orders/service.py, app/utils.py]
+  - [utils.py]
