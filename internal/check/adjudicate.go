@@ -49,7 +49,7 @@ type counts struct {
 	files, lines int
 	// scanned counts the changed Python files given to the scan, including unreadable ones.
 	scanned int
-	// unreadable counts the files that could not be read as text.
+	// unreadable counts the files that were skipped because they could not be read as text, or at all.
 	unreadable int
 	// notRegular and notPresent count changed .py paths left out because they are not regular files or are absent from a sparse checkout.
 	notRegular, notPresent int
@@ -302,7 +302,7 @@ func summaryFor(c counts) string {
 		count(c.errs, "error"), count(c.warns, "warning"), count(c.optOuts, "opt-out"),
 		count(c.files, "file"), count(c.lines, "changed line"))
 	if c.unreadable > 0 {
-		sum += "; " + count(c.unreadable, "file") + " skipped, not readable as text"
+		sum += "; " + count(c.unreadable, "file") + " skipped, could not be read"
 	}
 	if c.notRegular > 0 {
 		sum += "; " + count(c.notRegular, "changed .py path") + " skipped, not regular files (symlink or submodule)"

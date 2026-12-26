@@ -77,7 +77,7 @@ func change(t *testing.T, env check.Env, list string) check.Result {
 	return res
 }
 
-var summaryLine = regexp.MustCompile(`^june: \d+ errors?, \d+ warnings?, \d+ opt-outs?; checked \d+ files?, \d+ changed lines?(; \d+ files? skipped, not readable as text)?(; \d+ changed \.py paths? skipped[^;]*)*(; note: [^;]*)?(; structure: \d+ (?:directory|directories) checked)?(; imports: \d+ statements? checked)?(; base \S+ \([a-z. /-]+\))?(; \d+ files? excluded)?\n$`)
+var summaryLine = regexp.MustCompile(`^june: \d+ errors?, \d+ warnings?, \d+ opt-outs?; checked \d+ files?, \d+ changed lines?(; \d+ files? skipped, could not be read)?(; \d+ changed \.py paths? skipped[^;]*)*(; note: [^;]*)?(; structure: \d+ (?:directory|directories) checked)?(; imports: \d+ statements? checked)?(; base \S+ \([a-z. /-]+\))?(; \d+ files? excluded)?\n$`)
 
 // skippedText is the warning june prints when a Python file is left out of the scan.
 func skippedText(file, reason string) string {
@@ -94,7 +94,7 @@ func wantSkippedSummary(t *testing.T, res check.Result, n int) {
 	}
 	sum := summaryOf(res)
 	for _, want := range []string{
-		fmt.Sprintf("%d %s skipped, not readable as text", n, noun),
+		fmt.Sprintf("%d %s skipped, could not be read", n, noun),
 		fmt.Sprintf("%d %s,", n, warn),
 	} {
 		if !strings.Contains(sum, want) {
@@ -513,7 +513,7 @@ func TestSkippedFileCountsAsAWarningAlongsideRuleWarnings(t *testing.T) {
 	}))
 	res := change(t, env, "app.py:1\nbad.py:1\n")
 	expect(t, res, 0, "app.py:1:1: "+lst02+skippedText("bad.py", "it is not valid UTF-8 and declares no other encoding"))
-	if got, want := summaryOf(res), "june: 0 errors, 2 warnings, 0 opt-outs; checked 1 file, 1 changed line; 1 file skipped, not readable as text"; got != want {
+	if got, want := summaryOf(res), "june: 0 errors, 2 warnings, 0 opt-outs; checked 1 file, 1 changed line; 1 file skipped, could not be read"; got != want {
 		t.Errorf("summary = %q, want %q", got, want)
 	}
 }
