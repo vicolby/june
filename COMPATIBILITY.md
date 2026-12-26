@@ -96,7 +96,7 @@ A rule file with `kind: structure` is judged by june itself over the file tree; 
 
 - `id`, `severity`, `message`, `note` and `url` mean what they mean for an ast-grep rule, and the id namespace is shared.
 - A finding is a `finding` in JSON with `rule` and a `file` that is the path of a directory (the matched directory when a required path is missing) or of an added path; `line` and `column` are `1`. It is an annotation, a SARIF result and a GitLab Code Quality entry like any finding, and its fingerprint hashes the repository-root path, the rule id and the text a person wrote: the rule's message and the missing, unexpected or forbidden path. It does not hash june's own words.
-- A directory the change did not touch, and an entry the change did not add, never fail and never change the exit code: they are listed only with `--legacy`. A name that `forbid` rejects fails only on a path the change adds; the same name on an existing path is listed only with `--legacy`.
+- A directory the change did not touch, and an entry the change did not add, never fail and never change the exit code: they are listed only with `--legacy`. A file name that `forbid` rejects fails only on a file the change adds; the same name on an existing file is listed only with `--legacy`.
 - An example is a list of paths, and a rule whose examples misbehave is refused, with the same `example` field in the JSON diagnostics.
 
 ## Rule ids (Stable)

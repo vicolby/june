@@ -263,7 +263,7 @@ const forbidRule = `id: NOUTILS
 kind: structure
 severity: error
 message: "Name the module after what it holds. Fix: rename it."
-forbid: ["utils.py", "*_helpers.py", "legacy/"]
+forbid: ["utils.py", "helpers.py"]
 `
 
 const forbidExamples = `id: NOUTILS
@@ -272,7 +272,7 @@ valid:
 invalid:
   - [app/orders/service.py, app/utils.py]
   - [utils.py]
-  - [app/orders/legacy/a.py]
+  - [app/orders/helpers.py]
 `
 
 func TestLoadForbidRuleWithoutMatchCountsItAndItsExamples(t *testing.T) {
@@ -306,11 +306,12 @@ func TestLoadRefusesBadForbidRulesByName(t *testing.T) {
 		"empty entry":     {`forbid: [""]`, `a forbid entry ""`},
 		"slash only":      {`forbid: ["/"]`, `a forbid entry "/"`},
 		"path with slash": {`forbid: ["a/b.py"]`, `a forbid entry "a/b.py"`},
-		"bad glob":        {`forbid: ["["]`, `a forbid entry "["`},
+		"directory":       {`forbid: ["legacy/"]`, `a forbid entry "legacy/"`},
+		"wildcard":        {`forbid: ["*_helpers.py"]`, `a forbid entry "*_helpers.py"`},
 		"with require":    {"forbid: [utils.py]\nrequire: [a.py]", "require, allow or extra but no match"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rule := strings.Replace(forbidRule, `forbid: ["utils.py", "*_helpers.py", "legacy/"]`, c.forbid, 1)
+			rule := strings.Replace(forbidRule, `forbid: ["utils.py", "helpers.py"]`, c.forbid, 1)
 			rs, faults := loadDir(t, map[string]string{"NOUTILS.yml": rule, "rule-tests/NOUTILS-test.yml": forbidExamples})
 			if rs != nil || len(faults) == 0 {
 				t.Fatalf("Load = %v, %v, want faults", rs, faults)

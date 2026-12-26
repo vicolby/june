@@ -32,8 +32,8 @@ type Rule struct {
 	match   []segment // empty when only forbid is set: the rule then covers the whole repository
 	ignores [][]string
 	require []requirement
-	allow   []namePattern
-	forbid  []namePattern
+	allow   []allowed
+	forbid  []string // file names compared literally against the last segment of a path
 	extra   bool
 }
 
@@ -46,8 +46,7 @@ type requirement struct {
 	dir  bool // a directory is required, not a file
 }
 
-// namePattern is the name of one entry, with * as a wildcard, as allow and forbid write it.
-type namePattern struct {
+type allowed struct {
 	pattern string
 	dir     bool
 }
@@ -121,26 +120,26 @@ func Parse(raw []byte) (*Rule, *Error) {
 		return nil, &Error{"has an allow that is not a list of names", "write allow as a list of names such as [__init__.py, \"*/\"]"}
 	}
 	for _, name := range list {
-		np, ok := parseName(name)
-		if !ok {
+		dir := strings.HasSuffix(name, "/")
+		pattern := strings.TrimSuffix(name, "/")
+		if _, err := path.Match(pattern, ""); err != nil || pattern == "" || strings.Contains(pattern, "/") {
 			return nil, &Error{fmt.Sprintf("has an allow entry %q that is not one file or directory name", name), "name one entry of the matched directory, with * as a wildcard and a trailing / for a directory, such as \"*.md\" or \"*/\""}
 		}
-		r.allow = append(r.allow, np)
+		r.allow = append(r.allow, allowed{pattern, dir})
 	}
 	if doc.Forbid.Kind != 0 {
 		list, ok := strList(doc.Forbid)
 		switch {
 		case !ok:
-			return nil, &Error{"has a forbid that is not a list of names", "write forbid as a list of names such as [utils.py, \"legacy/\"]"}
+			return nil, &Error{"has a forbid that is not a list of file names", "write forbid as a list of file names such as [utils.py]"}
 		case len(list) == 0:
-			return nil, &Error{"has an empty forbid, which forbids nothing", "list the names to forbid such as [utils.py, \"legacy/\"], or remove forbid"}
+			return nil, &Error{"has an empty forbid, which forbids nothing", "list the file names to forbid such as [utils.py], or remove forbid"}
 		}
 		for _, name := range list {
-			np, ok := parseName(name)
-			if !ok {
-				return nil, &Error{fmt.Sprintf("has a forbid entry %q that is not one file or directory name", name), "name one entry, at any depth, with * as a wildcard and a trailing / for a directory, such as \"utils.py\", \"*_helpers.py\" or \"legacy/\""}
+			if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, `/*?[]\`) {
+				return nil, &Error{fmt.Sprintf("has a forbid entry %q that is not one file name", name), "write the exact name of a file, without a / or a wildcard, such as utils.py; it is forbidden at any depth"}
 			}
-			r.forbid = append(r.forbid, np)
+			r.forbid = append(r.forbid, name)
 		}
 	}
 	if extra, set := scalar(doc.Extra); doc.Extra.Kind != 0 && (!set || extra != "error") {
@@ -154,15 +153,6 @@ func Parse(raw []byte) (*Rule, *Error) {
 		return nil, &Error{"has nothing to enforce: it needs require, extra or forbid", "list the paths every matched directory must hold under require, set extra: error with an allow list, or list the names to forbid under forbid"}
 	}
 	return r, nil
-}
-
-// parseName reads one entry name: a name with * as a wildcard and a trailing / for a directory, never a path.
-func parseName(name string) (namePattern, bool) {
-	pattern := strings.TrimSuffix(name, "/")
-	if _, err := path.Match(pattern, ""); err != nil || strings.TrimSpace(pattern) == "" || pattern == "." || pattern == ".." || strings.Contains(pattern, "/") {
-		return namePattern{}, false
-	}
-	return namePattern{pattern, strings.HasSuffix(name, "/")}, true
 }
 
 func scalar(n yaml.Node) (string, bool) {
@@ -266,8 +256,8 @@ type Finding struct {
 	// Unexpected is the entry of the matched directory that is neither required nor allowed, relative to the
 	// repository root, with a trailing slash for a directory.
 	Unexpected string
-	// Forbidden is the entry whose name the rule forbids, relative to the repository root, with a trailing slash for a
-	// directory. It is the added path itself, or a directory above it. Exactly one of Missing, Unexpected and Forbidden is set.
+	// Forbidden is the file whose name the rule forbids, relative to the repository root.
+	// Exactly one of Missing, Unexpected and Forbidden is set.
 	Forbidden string
 	// Legacy is true when the change did not cause the violation: the directory was not touched, or the entry was not added.
 	Legacy bool
@@ -390,18 +380,16 @@ func join(dir, name string) string {
 }
 
 // changed indexes Changes: every changed path and the directories above it are touched, and the first added path
-// at or under a path is what an extra entry is reported on. firstNew is the same for the added paths that did not exist
-// before the change, which are the only ones a forbidden name can fail on. unknown holds the paths that may have existed before the change,
+// at or under a path is what an extra entry is reported on. unknown holds the paths that may have existed before the change,
 // because a directory that cannot be listed hides whether its old entries remain.
 type changed struct {
 	touched    map[string]bool
 	firstAdded map[string]string
-	firstNew   map[string]string
 	unknown    map[string]bool
 }
 
 func index(t *Tree, c Changes) changed {
-	ch := changed{touched: map[string]bool{}, firstAdded: map[string]string{}, firstNew: map[string]string{}, unknown: map[string]bool{}}
+	ch := changed{touched: map[string]bool{}, firstAdded: map[string]string{}, unknown: map[string]bool{}}
 	// walk visits p and every directory above it.
 	walk := func(p string, visit func(string)) {
 		for {
@@ -469,16 +457,6 @@ func index(t *Tree, c Changes) changed {
 			delete(ch.firstAdded, p)
 		} else if maybe, _ := unsure.find(p); prev == nil && (hidden || maybe != nil) {
 			ch.unknown[p] = true
-		}
-	}
-	// firstAdded keeps an added path only when it did not exist before as the same kind of entry.
-	for _, p := range added {
-		if _, fresh := ch.firstAdded[p]; fresh {
-			walk(p, func(q string) {
-				if _, seen := ch.firstNew[q]; !seen {
-					ch.firstNew[q] = p
-				}
-			})
 		}
 	}
 	return ch
@@ -556,9 +534,8 @@ func sortFindings(findings []Finding) {
 	})
 }
 
-// forbidden finds the entries below dir, at any depth, whose name the rule forbids. An entry that has an added path at
-// or under it fails on the first one; any other is legacy and is not searched further. Ignored paths are skipped with
-// everything below them.
+// forbidden finds the files below dir, at any depth, whose name the rule forbids. A file the change added fails;
+// any other is legacy. Ignored paths are skipped with everything below them.
 func (r *Rule) forbidden(dir *node, base string, ch changed) []Finding {
 	if len(r.forbid) == 0 {
 		return nil
@@ -570,28 +547,13 @@ func (r *Rule) forbidden(dir *node, base string, ch changed) []Finding {
 		if r.ignored(p) {
 			continue
 		}
-		if r.forbids(name, kid.isDir()) {
-			entry := p
-			if kid.isDir() {
-				entry += "/"
-			}
-			first := ch.firstNew[p]
-			if first == "" {
-				out = append(out, Finding{Path: p, Forbidden: entry, Legacy: true})
-				continue
-			}
-			out = append(out, Finding{Path: first, Forbidden: entry})
+		if kid.isDir() {
+			out = append(out, r.forbidden(kid, p, ch)...)
+		} else if slices.Contains(r.forbid, name) {
+			out = append(out, Finding{Path: p, Forbidden: p, Legacy: ch.firstAdded[p] == ""})
 		}
-		out = append(out, r.forbidden(kid, p, ch)...)
 	}
 	return out
-}
-
-func (r *Rule) forbids(name string, dir bool) bool {
-	return slices.ContainsFunc(r.forbid, func(f namePattern) bool {
-		ok, _ := path.Match(f.pattern, name)
-		return ok && f.dir == dir
-	})
 }
 
 func (r *Rule) ignored(dir string) bool {

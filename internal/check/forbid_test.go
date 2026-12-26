@@ -102,24 +102,30 @@ func TestEditingAnOldForbiddenFileIsNotAStructureChange(t *testing.T) {
 	expect(t, against(t, env, "main"), 0, "")
 }
 
-func TestForbiddenDirectoryFailsOnTheFirstAddedPathBelowIt(t *testing.T) {
+func TestIgnoresExemptAnAddedForbiddenFile(t *testing.T) {
 	t.Parallel()
 	env := forbidRepo(t, map[string]string{
-		".june/rules/NOLEGACY.yml": `id: NOLEGACY
+		".june/rules/NOUTILS.yml": `id: NOUTILS
 kind: structure
 severity: error
-message: "Do not add to legacy folders. Fix: move the code out."
-match: app/
-forbid: ["legacy/"]
+message: "` + noUtilsMsg + `"
+ignores: [app/legacy/generated]
+forbid: ["utils.py"]
 `,
-		".june/rules/rule-tests/NOLEGACY-test.yml": "id: NOLEGACY\nvalid: [[app/orders/service.py]]\ninvalid: [[app/orders/legacy/a.py]]\n",
-		"app/orders/legacy/old.py":                 "x = 1\n",
+		"app/legacy/old.py": "x = 1\n",
 	})
-	write(t, filepath.Join(env.Dir, "app/orders/legacy/b.py"), "x = 1\n")
-	write(t, filepath.Join(env.Dir, "app/orders/legacy/a.py"), "x = 1\n")
-	write(t, filepath.Join(env.Dir, "legacy/outside.py"), "x = 1\n") // outside the matched app/
+	write(t, filepath.Join(env.Dir, "app/legacy/generated/utils.py"), "x = 1\n")
+	write(t, filepath.Join(env.Dir, "app/legacy/utils.py"), "x = 1\n")
 	commit(t, env)
-	expect(t, against(t, env, "main"), 1, "app/orders/legacy/a.py:1:1: NOLEGACY forbidden app/orders/legacy/. Do not add to legacy folders. Fix: move the code out.\n")
+	expect(t, against(t, env, "main"), 1, "app/legacy/utils.py:1:1: NOUTILS forbidden app/legacy/utils.py. "+noUtilsMsg+"\n")
+}
+
+func TestAddedDirectoryWithAForbiddenFileNamePasses(t *testing.T) {
+	t.Parallel()
+	env := forbidRepo(t, nil)
+	write(t, filepath.Join(env.Dir, "app/utils.py/service.py"), "x = 1\n")
+	commit(t, env)
+	expect(t, against(t, env, "main"), 0, "")
 }
 
 func TestForbidFromASuppliedChangeList(t *testing.T) {

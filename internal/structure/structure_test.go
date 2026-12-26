@@ -266,11 +266,16 @@ func TestParseRefusals(t *testing.T) {
 		{"slash only forbid pattern", "forbid: ['/']", "forbid"},
 		{"blank forbid pattern", "forbid: ['  ']", "forbid"},
 		{"forbid dot", "forbid: ['.']", "forbid"},
-		{"forbid dotdot", "forbid: ['../']", "forbid"},
+		{"forbid dotdot", "forbid: ['..']", "forbid"},
 		{"forbid path with a slash", "forbid: ['a/b.py']", "forbid"},
 		{"forbid leading slash", "forbid: ['/utils.py']", "forbid"},
-		{"forbid directory path", "forbid: ['a/b/']", "forbid"},
-		{"forbid bad glob", "forbid: ['[']", "forbid"},
+		{"forbid trailing slash", "forbid: ['legacy/']", "forbid"},
+		{"forbid star", "forbid: ['*_helpers.py']", "forbid"},
+		{"forbid question mark", "forbid: ['v?.py']", "forbid"},
+		{"forbid bracket", "forbid: ['[ab].py']", "forbid"},
+		{"forbid closing bracket", "forbid: ['a].py']", "forbid"},
+		{"forbid backslash", "forbid: ['a\\b.py']", "forbid"},
+		{"forbid one bad entry among good ones", "forbid: [utils.py, 'tmp*']", "forbid"},
 		{"forbid with require and no match", "forbid: [utils.py]\nrequire: [a.py]", "match"},
 		{"forbid with extra and no match", "forbid: [utils.py]\nextra: error", "match"},
 		{"forbid with allow and no match", "forbid: [utils.py]\nallow: [a.py]\nextra: error", "match"},
@@ -455,7 +460,7 @@ func TestDeletingADirectoryEntryTouchesItsParent(t *testing.T) {
 const noUtils = `forbid: ["utils.py"]`
 
 func TestParseAcceptsForbidAloneWithOrWithoutMatch(t *testing.T) {
-	for _, doc := range []string{noUtils, "match: app/{module}/\nforbid: [utils.py]", "ignores: [legacy]\nforbid: [\"*_helpers.py\", \"tmp*\", \"legacy/\"]"} {
+	for _, doc := range []string{noUtils, "match: app/{module}/\nforbid: [utils.py]", "ignores: [legacy]\nforbid: [utils.py, helpers.py, .env, \"my utils.py\"]"} {
 		if _, bad := structure.Parse([]byte(doc)); bad != nil {
 			t.Errorf("%q refused: %s. Fix: %s", doc, bad.Cause, bad.Fix)
 		}
@@ -488,13 +493,10 @@ func TestForbidMatchesTheWholeNameOnly(t *testing.T) {
 	}
 }
 
-func TestForbidWildcards(t *testing.T) {
-	r := parse(t, `forbid: ["*_helpers.py", "tmp*", "v?.py"]`)
-	files := []string{"app/order_helpers.py", "app/tmp", "app/tmpfile.txt", "app/v1.py", "app/helpers.py", "app/v10.py", "app/atmp"}
-	want := "app/order_helpers.py: forbidden app/order_helpers.py\n" +
-		"app/tmp: forbidden app/tmp\n" +
-		"app/tmpfile.txt: forbidden app/tmpfile.txt\n" +
-		"app/v1.py: forbidden app/v1.py"
+func TestForbidTakesEachNameLiterally(t *testing.T) {
+	r := parse(t, `forbid: [utils.py, helpers.py]`)
+	files := []string{"app/utils.py", "app/helpers.py", "app/order_helpers.py", "app/Utils.py", "app/utils_py"}
+	want := "app/helpers.py: forbidden app/helpers.py\napp/utils.py: forbidden app/utils.py"
 	if got := check(t, r, files, files, nil); got != want {
 		t.Errorf("findings =\n%s\nwant\n%s", got, want)
 	}
@@ -508,53 +510,18 @@ func TestForbiddenFileNameDoesNotMatchADirectoryOfThatName(t *testing.T) {
 	}
 }
 
-func TestForbiddenDirectoryIsViolatedByAnAddedPathBelowIt(t *testing.T) {
-	r := parse(t, `forbid: ["legacy/"]`)
-	files := []string{"app/legacy/b.py", "app/legacy/a.py", "app/legacy/deep/c.py", "app/legacy.py", "app/ok.py"}
-	added := []string{"app/legacy/b.py", "app/legacy/a.py", "app/legacy/deep/c.py", "app/legacy.py", "app/ok.py"}
-	if got, want := check(t, r, files, added, nil), "app/legacy/a.py: forbidden app/legacy/"; got != want {
-		t.Errorf("findings = %q, want %q", got, want)
-	}
-}
-
-func TestForbiddenDirectoryNameDoesNotMatchAFile(t *testing.T) {
-	r := parse(t, `forbid: ["legacy/"]`)
-	files := []string{"app/legacy"}
-	if got := check(t, r, files, files, nil); got != "" {
-		t.Errorf("findings = %q, want none for a file named legacy", got)
-	}
-}
-
-func TestForbiddenDirectoryAndFileNameBelowItAreTwoFindings(t *testing.T) {
-	r := parse(t, `forbid: ["legacy/", "utils.py"]`)
-	files := []string{"legacy/utils.py"}
-	want := "legacy/utils.py: forbidden legacy/\nlegacy/utils.py: forbidden legacy/utils.py"
-	if got := check(t, r, files, files, nil); got != want {
-		t.Errorf("findings =\n%s\nwant\n%s", got, want)
-	}
-}
-
-func TestForbiddenDirectoryThatAlreadyExistsIsViolatedByANewPathBelowIt(t *testing.T) {
-	r := parse(t, `forbid: ["legacy/"]`)
-	files := []string{"app/legacy/old.py", "app/legacy/new.py"}
-	if got, want := check(t, r, files, []string{"app/legacy/new.py"}, nil), "app/legacy/new.py: forbidden app/legacy/"; got != want {
-		t.Errorf("findings = %q, want %q", got, want)
-	}
-}
-
-func TestForbiddenGitlinkDirectoryEntryAddedIsViolated(t *testing.T) {
-	r := parse(t, `forbid: ["vendor/"]`)
-	got := check(t, r, []string{"app/vendor/"}, []string{"app/vendor/"}, nil)
-	if want := "app/vendor: forbidden app/vendor/"; got != want {
-		t.Errorf("findings = %q, want %q", got, want)
+func TestForbiddenNameDoesNotMatchAnAddedGitlinkDirectoryOfThatName(t *testing.T) {
+	r := parse(t, noUtils)
+	if got := check(t, r, []string{"app/utils.py/"}, []string{"app/utils.py/"}, nil); got != "" {
+		t.Errorf("findings = %q, want none for a submodule named utils.py", got)
 	}
 }
 
 func TestExistingForbiddenNamesNeverFailButAreLegacy(t *testing.T) {
-	r := parse(t, `forbid: ["utils.py", "legacy/"]`)
-	files := []string{"app/utils.py", "app/legacy/a.py", "app/legacy/b.py", "app/new.py"}
+	r := parse(t, noUtils)
+	files := []string{"app/utils.py", "app/deep/utils.py", "app/new.py"}
 	got := check(t, r, files, []string{"app/new.py"}, nil)
-	want := "app/legacy: forbidden app/legacy/ (legacy)\napp/utils.py: forbidden app/utils.py (legacy)"
+	want := "app/deep/utils.py: forbidden app/deep/utils.py (legacy)\napp/utils.py: forbidden app/utils.py (legacy)"
 	if got != want {
 		t.Errorf("findings =\n%s\nwant\n%s", got, want)
 	}
@@ -606,14 +573,6 @@ func TestForbidWithMatchCoversEveryDepthBelowTheMatchedDirectoryOnly(t *testing.
 	}
 }
 
-func TestForbidWithMatchDoesNotJudgeTheMatchedDirectoryItself(t *testing.T) {
-	r := parse(t, "match: app/{module}/\nforbid: [\"orders/\", utils/]")
-	files := []string{"app/orders/service.py"}
-	if got := check(t, r, files, files, nil); got != "" {
-		t.Errorf("findings = %q, want none: the matched directory is not below itself", got)
-	}
-}
-
 func TestForbidWithMatchCountsTouchedMatchedDirectories(t *testing.T) {
 	r := parse(t, "match: app/{module}/\nforbid: [utils.py]")
 	files := []string{"app/a/x.py", "app/b/x.py"}
@@ -624,9 +583,9 @@ func TestForbidWithMatchCountsTouchedMatchedDirectories(t *testing.T) {
 }
 
 func TestForbidIgnoresNarrowTheRule(t *testing.T) {
-	r := parse(t, "ignores: [legacy, \"app/**/vendored\"]\nforbid: [utils.py, \"tmp/\"]")
-	files := []string{"legacy/utils.py", "legacy/deep/utils.py", "app/a/vendored/utils.py", "app/a/vendored/tmp/x.py", "app/a/utils.py", "app/b/tmp/x.py"}
-	want := "app/a/utils.py: forbidden app/a/utils.py\napp/b/tmp/x.py: forbidden app/b/tmp/"
+	r := parse(t, "ignores: [legacy, \"app/**/vendored\"]\nforbid: [utils.py]")
+	files := []string{"legacy/utils.py", "legacy/deep/utils.py", "app/a/vendored/utils.py", "app/a/vendored/deep/utils.py", "app/a/utils.py"}
+	want := "app/a/utils.py: forbidden app/a/utils.py"
 	if got := check(t, r, files, files, nil); got != want {
 		t.Errorf("findings =\n%s\nwant\n%s", got, want)
 	}
@@ -637,6 +596,14 @@ func TestForbidIgnoresBelowTheMatchedDirectory(t *testing.T) {
 	files := []string{"app/orders/generated/utils.py", "app/orders/utils.py"}
 	if got, want := check(t, r, files, files, nil), "app/orders/utils.py: forbidden app/orders/utils.py"; got != want {
 		t.Errorf("findings = %q, want %q", got, want)
+	}
+}
+
+func TestForbidIgnoresExemptAnAddedPathBesideExistingFiles(t *testing.T) {
+	r := parse(t, "ignores: [app/legacy/generated]\nforbid: [utils.py]")
+	files := []string{"app/legacy/old.py", "app/legacy/generated/utils.py"}
+	if got := check(t, r, files, []string{"app/legacy/generated/utils.py"}, nil); got != "" {
+		t.Errorf("findings = %q, want none for an added path under an ignored directory", got)
 	}
 }
 
