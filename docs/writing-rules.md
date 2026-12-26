@@ -231,14 +231,14 @@ Exit 0. Then it runs `june verify` for all rules, and `june --base main` to see 
 | `no rule has the id X (rules found: ...)` | `--rule` names a rule id that no loaded rule has. |
 | `ast-grep was not found` | Install ast-grep and put it on `PATH`. Not about any rules directory. |
 | `rule X has the key "fix", which june does not use` | Remove the key; put the correction in `message`. |
-| `rule X has a match "..." that ...` | A structure rule's `match` is a repository-root directory path of literal names and whole-segment `{name}` captures. |
+| `rule X has a match "..." that ...` | Check the `match` syntax for [structure rules](reference.md#structure-rules) or the [imports boundary form](reference.md#import-rules), according to the rule's `kind`. |
 | `rule X has kind "...", which june does not accept` | `kind: structure` and `kind: imports` are the only `kind` values june reads; remove it for an ast-grep rule. |
 | `rule X has the key "among", which an imports rule does not read in this release` | An imports rule reads `from`, `forbid`, `allow`, `match`, `public`, `ignores` and `skip`; `among` is not read yet. |
 | `rule X has neither from nor match, so it names no importing files` or `has neither forbid nor allow, so it judges nothing` | An edge rule names the importing files in `from` and what they must not, or may only, import in `forbid` or `allow`. A boundary rule uses `match` and `public` instead. |
 | `rule X has public but no match`, `has a match but no public, so it judges nothing`, `has match together with from ...` or `has an empty public` | The boundary form needs both `match` (the unit directory) and a non-empty `public` (its public entries), and none of `from`, `forbid` and `allow`. Write an edge rule and a boundary rule as two rules. |
 | `rule X has a match "..." with a { or } that is not a whole-segment {name} capture` or `has a public entry "..." that is not a valid glob` | Write a capture as a whole segment such as `app/{module}/`, and `public` entries as globs relative to the unit without captures. |
 | `rule X has a forbid entry "..." that uses the capture {name}, which from does not capture` | A `{name}` in `forbid` or `allow` must be a whole-segment capture in `from`. |
-| `rule X invalid example #N (...) is not reported by the rule` | The files of an imports example do not produce a finding: check that the importer matches `from`, that the target file is in `files`, and that the import is spelled so it resolves. |
+| `rule X invalid example #N (...) is not reported by the rule` | Check the [import rule's form and resolution](reference.md#import-rules): the example must contain an edge the rule rejects, and the target file must be in `files`. |
 | `rule X has a forbid entry "..." that is not one file name` | A `forbid` entry is the exact name of a file, such as `utils.py`: not a path (`"a/b.py"`), not a directory (`"legacy/"`), and without wildcards (`*`, `?`, `[`, `]`, `\`). An empty `forbid` list is refused too. |
 | `rule X has require, allow or extra but no match` | Only a rule with just `forbid` may omit `match`; set `match` for `require`, `allow` and `extra`. |
 

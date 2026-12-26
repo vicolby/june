@@ -391,7 +391,8 @@ func (r *Rule) ignored(file string) bool {
 	return pathglob.MatchesAnyPrefix(r.ignores, strings.Split(file, "/"))
 }
 
-// Judges reports whether the rule judges the imports of the file: it matches from and no ignores entry spares it.
+// Judges reports whether the rule judges the imports of the file: no ignores entry spares it, and for an edge rule
+// it matches from. A boundary rule considers importers both inside and outside its units.
 // file is a slash-separated path relative to the repository root.
 func (r *Rule) Judges(file string) bool {
 	if r.boundary {
@@ -434,7 +435,7 @@ func (r *Rule) Violations(st Statement, targets []string) []string {
 }
 
 // unitOf is the unit instance the file belongs to, as its directory without a trailing slash, and the path of the file
-// within it. A file directly in or above the unit directory belongs to none.
+// within it. A file outside every matching unit directory belongs to none.
 func (r *Rule) unitOf(file string) (unit, rel string, ok bool) {
 	segs := strings.Split(file, "/")
 	n := len(r.unit.segs)
