@@ -353,3 +353,29 @@ func TestOutOfScopeChangesDoNotActivateOrFailDirectories(t *testing.T) {
 		})
 	}
 }
+
+func TestKnownDirectoryMembershipSurvivesWithoutDescendants(t *testing.T) {
+	files := []string{"app/main.py", "app/config/", "app/helpers/generated/", "app/helpers/manual.py"}
+	changes := structure.Changes{Added: []string{"app/helpers/manual.py"}}
+	for _, required := range []string{"config/", "config"} {
+		t.Run(required, func(t *testing.T) {
+			r := parse(t, "match: app/\nrequire: ["+required+"]")
+			fs, checked := r.Check(structure.NewTree(files), changes)
+			if checked != 1 {
+				t.Errorf("checked = %d, want 1", checked)
+			}
+			if required == "config/" {
+				if len(fs) != 0 {
+					t.Errorf("findings = %s, want the known directory to satisfy the requirement", show(fs))
+				}
+			} else if got := show(fs); got != "app: missing app/config" {
+				t.Errorf("findings = %q, want a directory to fail a file requirement", got)
+			}
+		})
+	}
+	r := parse(t, "match: app/\nrequire: [main.py, config/]\nextra: error")
+	fs, checked := r.Check(structure.NewTree(files), changes)
+	if got := show(fs); checked != 1 || got != "app/helpers: unexpected app/helpers/ (legacy)" {
+		t.Errorf("checked = %d, findings = %q, want the existing directory kept as legacy", checked, got)
+	}
+}

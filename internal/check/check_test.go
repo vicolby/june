@@ -316,9 +316,10 @@ func TestCancellationAbandonsOpenChangedLines(t *testing.T) {
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close() }() // io.Pipe closes always return nil.
 	defer func() { _ = writer.Close() }()
-	env := check.Env{Dir: t.TempDir()}
+	env := tree(t, map[string]string{"app.py": "x = 1\n"})
 	done := make(chan error, 1)
 	go func() {
+		defer func() { _ = reader.Close() }()
 		_, err := check.Change(ctx, env, check.Request{Changed: reader})
 		done <- err
 	}()

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -35,7 +37,7 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 	var bad *string
 	var err error
 	if files == nil {
-		files, bad, err = worktreeFiles(ctx, env, proj, skip, paths)
+		files, bad, err = worktreeFiles(ctx, env, proj, skip, &paths)
 	}
 	if bad != nil || err != nil {
 		return v, bad, err
@@ -88,6 +90,7 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	for _, p := range splitNUL(listing) {
 		inBase[p] = true
 	}
+	before := maps.Clone(inBase)
 	args := []string{"diff"}
 	if r.staged {
 		args = append(args, "--cached")
@@ -108,12 +111,14 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 			came = append(came, records[1])
 		}
 	}
+	proven := came
 	if !r.staged && r.toRef == "" {
 		untracked, err := git(ctx, env, "", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", "--", ":/")
 		if err != nil {
 			return refuse("git ls-files --others", err)
 		}
-		came = append(came, splitNUL(untracked)...)
+		proven = splitNUL(untracked)
+		came = append(came, proven...)
 	}
 	// A path that left the index but stayed in the worktree is both deleted and untracked: it did not change.
 	here := map[string]bool{}
@@ -122,33 +127,49 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	}
 	for _, p := range gone {
 		if !here[p] {
-			paths.deleted = append(paths.deleted, p)
 			delete(inBase, p)
 		}
 	}
 	for _, p := range came {
-		if !inBase[p] {
+		inBase[p] = true
+	}
+	files, _ = reconcileEntries(sortedKeys(inBase), proven)
+	after := map[string]bool{}
+	for _, p := range files {
+		after[p] = true
+		if !before[p] {
 			paths.added = append(paths.added, p)
-			inBase[p] = true
 		}
 	}
-	return sortedKeys(inBase), paths, nil, nil
+	for _, p := range sortedKeys(before) {
+		if !after[p] {
+			paths.deleted = append(paths.deleted, p)
+		}
+	}
+	return files, paths, nil, nil
 }
 
 // worktreeFiles lists the files of the project as they are now: tracked and untracked ones that git does not ignore
 // inside a repository, every file outside one.
-func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, paths pathChanges) ([]string, *string, error) {
+func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, paths *pathChanges) ([]string, *string, error) {
 	refuse := func(msg string) ([]string, *string, error) { return nil, &msg, nil }
 	if !proj.git {
 		var files []string
-		err := filepath.WalkDir(proj.dir, func(p string, d fs.DirEntry, err error) error {
-			rel, relErr := filepath.Rel(proj.dir, p)
+		root, err := filepath.EvalSymlinks(proj.dir)
+		if err != nil {
+			return refuse("the project tree cannot be listed (" + err.Error() + "). Fix: check its permissions")
+		}
+		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			rel, relErr := filepath.Rel(root, p)
 			if relErr != nil {
 				return relErr
 			}
 			rel = filepath.ToSlash(rel)
 			if err != nil {
 				if skip.matched(rel) {
+					if d != nil && d.IsDir() && rel != "." {
+						files = append(files, rel+"/")
+					}
 					return nil
 				}
 				return err
@@ -180,13 +201,16 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 	for _, p := range paths.added {
 		delete(gone, p)
 	}
-	var files []string
+	var files, proven []string
 	for _, record := range splitNUL(listed) {
 		p := record[2:]
 		info, excluded, err := lstatWorktree(proj.dir, p, skip)
 		if excluded {
 			if !gone[p] {
 				files = append(files, p)
+				if record[0] == '?' {
+					proven = append(proven, p)
+				}
 			}
 			continue
 		}
@@ -204,9 +228,35 @@ func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, p
 		}
 		if !info.IsDir() {
 			files = append(files, p)
+			proven = append(proven, p)
 		}
 	}
+	files, removed := reconcileEntries(files, proven)
+	paths.deleted = compact(append(paths.deleted, removed...))
 	return compact(files), nil, nil
+}
+
+func reconcileEntries(entries, proven []string) (kept, removed []string) {
+	leaves, parents := map[string]bool{}, map[string]bool{}
+	for _, p := range proven {
+		leaves[p] = true
+		for q := path.Dir(p); q != "."; q = path.Dir(q) {
+			parents[q] = true
+		}
+	}
+	kept = make([]string, 0, len(entries))
+	for _, p := range entries {
+		conflict := parents[p]
+		for q := path.Dir(p); !conflict && q != "."; q = path.Dir(q) {
+			conflict = leaves[q]
+		}
+		if conflict {
+			removed = append(removed, p)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	return kept, removed
 }
 
 func lstatWorktree(root, name string, skip *excluder) (info fs.FileInfo, excluded bool, err error) {

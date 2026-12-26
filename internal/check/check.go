@@ -100,7 +100,15 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	if bad != nil {
 		return refuse(req, *bad), nil
 	}
-	touched, sc, bad, err := findTouched(ctx, env, req, proj, skip)
+	rs, refusal, err := load(ctx, env, proj, req.Rules, "", req)
+	if refusal != nil {
+		return *refusal, nil
+	}
+	if err != nil {
+		return Result{}, err
+	}
+
+	touched, sc, bad, err := findTouched(ctx, env, req, proj, skip, rs.HasStructure())
 	if sc.scanDir != "" {
 		defer func() { _ = os.RemoveAll(sc.scanDir) }()
 	}
@@ -109,14 +117,6 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	}
 	if bad != nil {
 		return refuse(req, *bad), nil
-	}
-
-	rs, refusal, err := load(ctx, env, proj, req.Rules, "", req)
-	if refusal != nil {
-		return *refusal, nil
-	}
-	if err != nil {
-		return Result{}, err
 	}
 
 	root := env.Dir
@@ -482,18 +482,18 @@ func formatFor(env Env, req Request) diag.Format {
 
 // findTouched picks the touched-line adapter: the supplied list, else git against Base or an inferred base.
 // The scope is zero for a supplied list. The touched set is never "every line": what cannot be known is refused.
-func findTouched(ctx context.Context, env Env, req Request, proj project, skip *excluder) (touchedSet, scope, *string, error) {
+func findTouched(ctx context.Context, env Env, req Request, proj project, skip *excluder, snapshot bool) (touchedSet, scope, *string, error) {
 	if req.Changed == nil {
 		if req.Base != "" {
-			return gitTouched(ctx, env, proj, req.Base, sourceFlag, req.IgnoreSpace, skip)
+			return gitTouched(ctx, env, proj, req.Base, sourceFlag, req.IgnoreSpace, skip, snapshot)
 		}
 		if base := mergeRequestBase(ctx, env); base != "" {
-			return gitTouched(ctx, env, proj, base, sourceMR, req.IgnoreSpace, skip)
+			return gitTouched(ctx, env, proj, base, sourceMR, req.IgnoreSpace, skip, snapshot)
 		}
 		if proj.cfg.Base != "" && env.Vars["PRE_COMMIT"] != "1" {
-			return gitTouched(ctx, env, proj, proj.cfg.Base, sourceConfig, req.IgnoreSpace, skip)
+			return gitTouched(ctx, env, proj, proj.cfg.Base, sourceConfig, req.IgnoreSpace, skip, snapshot)
 		}
-		return gitTouched(ctx, env, proj, "", "", req.IgnoreSpace, skip)
+		return gitTouched(ctx, env, proj, "", "", req.IgnoreSpace, skip, snapshot)
 	}
 	if req.IgnoreSpace {
 		msg := "--ignore-whitespace has no effect on --changed-lines, which already names the touched lines. Fix: drop --ignore-whitespace, or drop --changed-lines to let june read git"

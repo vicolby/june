@@ -253,22 +253,24 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// Tree is the files of a repository after a change. Directories exist where a file lies below them.
+// Tree is the entries of a repository after a change.
 type Tree struct{ root *node }
 
 type node struct {
 	kids map[string]*node
 	file bool
+	dir  bool
 }
 
-func (n *node) isDir() bool { return len(n.kids) > 0 }
+func (n *node) isDir() bool { return n.dir || len(n.kids) > 0 }
 
-// NewTree indexes slash-separated file paths relative to the repository root.
+// NewTree indexes slash-separated entry paths relative to the repository root.
 func NewTree(files []string) *Tree {
 	t := &Tree{root: &node{}}
 	for _, f := range files {
+		dir := strings.HasSuffix(f, "/")
 		n := t.root
-		for _, s := range strings.Split(f, "/") {
+		for _, s := range strings.Split(strings.TrimSuffix(f, "/"), "/") {
 			if n.kids == nil {
 				n.kids = map[string]*node{}
 			}
@@ -279,7 +281,11 @@ func NewTree(files []string) *Tree {
 			}
 			n = k
 		}
-		n.file = true
+		if dir {
+			n.dir = true
+		} else {
+			n.file = true
+		}
 	}
 	return t
 }
@@ -383,8 +389,13 @@ func index(t *Tree, c Changes) changed {
 	before := slices.Clone(c.Deleted)
 	var retain func(*node, string)
 	retain = func(n *node, p string) {
-		if n.file && !addedPaths[p] {
-			before = append(before, p)
+		if !addedPaths[p] {
+			if n.file {
+				before = append(before, p)
+			}
+			if n.dir {
+				before = append(before, p+"/")
+			}
 		}
 		for name, kid := range n.kids {
 			retain(kid, join(p, name))

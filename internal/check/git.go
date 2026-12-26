@@ -118,7 +118,7 @@ func pullRequestEvent(env Env) bool {
 // ignoreSpace reads the patch with git diff -w, so a line that differs from its old self only in whitespace is not touched.
 // Paths are relative to env.Dir. The returned message is a complete "<cause>. Fix: <instruction>" refusal.
 // A cancelled context returns its error.
-func gitTouched(ctx context.Context, env Env, proj project, base, source string, ignoreSpace bool, skip *excluder) (touchedSet, scope, *string, error) {
+func gitTouched(ctx context.Context, env Env, proj project, base, source string, ignoreSpace bool, skip *excluder, snapshot bool) (touchedSet, scope, *string, error) {
 	sc := scope{base: base, source: source}
 	staged := false
 	toRef := ""
@@ -494,10 +494,12 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 		return nil, scope{}, nil, err
 	}
 	sc.scanDir = scanDir
-	var bad *string
-	sc.files, sc.paths, bad, err = gitStructure(ctx, env, gitRange{mergeBase: strings.TrimSpace(mb), staged: staged, toRef: toRef})
-	if bad != nil || err != nil {
-		return nil, scope{}, bad, err
+	if snapshot {
+		var bad *string
+		sc.files, sc.paths, bad, err = gitStructure(ctx, env, gitRange{mergeBase: strings.TrimSpace(mb), staged: staged, toRef: toRef})
+		if bad != nil || err != nil {
+			return nil, scope{}, bad, err
+		}
 	}
 	keepScan = true
 	return set, sc, nil, nil

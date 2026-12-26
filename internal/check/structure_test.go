@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1027,5 +1028,165 @@ func TestStructureLocalGitRejectsSparseDescendantsOfReplacements(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStructureExcludedAncestorsCannotKeepReplacedDescendants(t *testing.T) {
+	for _, mode := range []string{"git", "list"} {
+		for _, kind := range []string{"sparse", "file", "symlink", "directory"} {
+			t.Run(mode+"/"+kind, func(t *testing.T) {
+				required, original := "config/", "app/config/settings.yml"
+				if kind == "directory" {
+					required, original = "config", "app/config"
+				}
+				env := repo(t, map[string]string{
+					"app/main.py": "x = 1\n", original: "settings\n",
+					".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: restore entry'\nmatch: app/\nrequire: [" + required + "]\n",
+					".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [[" + original + "]]\ninvalid: [[app/main.py]]\n",
+				})
+				git(t, env.Dir, "update-index", "--skip-worktree", original)
+				remove(t, env, original)
+				if kind != "directory" {
+					remove(t, env, "app/config")
+				}
+				list := "app/new.txt:added\n"
+				switch kind {
+				case "file":
+					write(t, filepath.Join(env.Dir, "app/config"), "replacement\n")
+					list += "app/config:added\n"
+				case "symlink":
+					if err := os.Symlink("../missing", filepath.Join(env.Dir, "app/config")); err != nil {
+						t.Fatal(err)
+					}
+					list += "app/config:added\n"
+				case "directory":
+					write(t, filepath.Join(env.Dir, "app/config/new.yml"), "replacement\n")
+					list += "app/config/new.yml:added\n"
+				}
+				write(t, filepath.Join(env.Dir, "app/new.txt"), "new\n")
+				for _, dir := range []string{env.Dir, filepath.Join(env.Dir, "app")} {
+					excluded := "app/config"
+					if dir != env.Dir {
+						excluded = "config"
+					}
+					req := check.Request{Base: "main", Exclude: []string{excluded}}
+					if mode == "list" {
+						req.Changed = strings.NewReader(list)
+					}
+					res, err := check.Change(context.Background(), check.Env{Dir: dir}, req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if kind == "sparse" {
+						if res.Exit != 0 {
+							t.Errorf("sparse absence: Exit = %d, Out = %s", res.Exit, res.Out)
+						}
+					} else if res.Exit != 1 || len(res.Diags) != 1 || res.Diags[0].Msg != "missing app/"+required+". Fix: restore entry" {
+						t.Errorf("Change = %d, %s, want excluded replacement to invalidate the old entry kind", res.Exit, res.Out)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestStructurePreservesUnreadableExcludedDirectoryMembership(t *testing.T) {
+	for _, rule := range []string{"require", "extra"} {
+		t.Run(rule, func(t *testing.T) {
+			body, valid, hidden, addition := "require: [config/]\n", "[app/config/settings.yml]", "app/config", "app/new.txt"
+			if rule == "extra" {
+				body, valid, hidden, addition = "require: [main.py]\nextra: error\n", "[app/main.py]", "app/helpers/generated", "app/helpers/manual.py"
+			}
+			env := tree(t, map[string]string{
+				"app/main.py": "x = 1\n", hidden + "/settings.yml": "settings\n",
+				".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: restore entry'\nmatch: app/\n" + body,
+				".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [" + valid + "]\ninvalid: [[app/wrong.txt]]\n",
+			})
+			write(t, filepath.Join(env.Dir, addition), "x = 1\n")
+			hiddenPath := filepath.Join(env.Dir, hidden)
+			if err := os.Chmod(hiddenPath, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(hiddenPath, 0o755) })
+			if _, err := os.ReadDir(hiddenPath); err == nil {
+				t.Skip("permissions do not prevent directory reads")
+			}
+			res, err := check.Change(context.Background(), env, check.Request{Changed: strings.NewReader(addition + ":added\n"), Exclude: []string{hidden}, Legacy: true})
+			if err != nil || res.Exit != 0 {
+				t.Errorf("Change = %d, %s, %v, want known directory membership preserved", res.Exit, res.Out, err)
+			}
+			if rule == "extra" && (len(res.Diags) != 1 || res.Diags[0].Kind != diag.Legacy) {
+				t.Errorf("diagnostics = %+v, want the existing extra directory to stay legacy", res.Diags)
+			}
+		})
+	}
+}
+
+func TestStructureNonGitRootSymlinkIsTraversed(t *testing.T) {
+	env := tree(t, layoutRules)
+	write(t, filepath.Join(env.Dir, "app/orders/routes.py"), "x = 1\n")
+	alias := filepath.Join(t.TempDir(), "service-link")
+	if err := os.Symlink(env.Dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	res := change(t, check.Env{Dir: alias}, "app/orders/routes.py:added\n")
+	if res.Exit != 1 || !strings.Contains(string(res.Out), "missing app/orders/service.py.") {
+		t.Errorf("Change = %d, %s, want the project under the root symlink checked", res.Exit, res.Out)
+	}
+}
+
+func TestContentOnlyCheckDoesNotDiscoverStructureSnapshot(t *testing.T) {
+	content := repo(t, map[string]string{"app.py": "x = 1\n"})
+	write(t, filepath.Join(content.Dir, "app.py"), old)
+	structural := layout(t, nil)
+	remove(t, structural, "app/orders/service.py")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "git-calls")
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+	write(t, filepath.Join(bin, "git"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+quote(log)+"\nexec "+quote(real)+" \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	res := against(t, content, "main")
+	if res.Exit != 1 || !strings.Contains(string(res.Out), "PY012") {
+		t.Fatalf("content check = %d, %s, want the normal content finding", res.Exit, res.Out)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+		args := strings.Fields(call)
+		if len(args) > 0 && args[0] == "ls-tree" {
+			t.Errorf("content-only check enumerated the base tree: %v", args)
+		}
+		for _, arg := range args {
+			if arg == "--diff-filter=AD" || arg == "--full-name" {
+				t.Errorf("content-only check ran structure discovery: %v", args)
+			}
+		}
+	}
+	write(t, log, "")
+	res = against(t, structural, "main")
+	if res.Exit != 1 || !strings.Contains(string(res.Out), "missing app/orders/service.py.") {
+		t.Fatalf("structure check = %d, %s", res.Exit, res.Out)
+	}
+	calls, err = os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := 0
+	for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+		args := strings.Fields(call)
+		if len(args) > 0 && args[0] == "ls-tree" {
+			listed++
+		}
+	}
+	if listed != 1 {
+		t.Errorf("structure check enumerated %d base trees, want 1", listed)
 	}
 }

@@ -447,9 +447,16 @@ func TestGitScopeEmptyUntrackedFileTouchesNothing(t *testing.T) {
 
 func TestGitScopeTemporaryIndexFailureIsRefused(t *testing.T) {
 	env := repo(t, nil)
+	for name, body := range layoutRules {
+		write(t, filepath.Join(env.Dir, strings.Replace(name, ".june/rules/", ".june/structure/", 1)), body)
+	}
 	write(t, filepath.Join(env.Dir, "new.py"), old)
 	t.Setenv("TMPDIR", filepath.Join(env.Dir, "missing"))
-	refused(t, against(t, env, "main"),
+	res, err := check.Change(context.Background(), env, check.Request{Base: "main", Rules: []string{".june/structure"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(t, res,
 		"june: error: a temporary git index cannot be created. Fix: check temporary directory permissions and run june again\n")
 }
 
@@ -687,8 +694,8 @@ func TestBaseRefusals(t *testing.T) {
 	refused(t, against(t, env, "main"),
 		"june: error: HEAD and \"main\" have no merge base, so the touched lines are unknowable. Fix: fetch full history (git fetch --unshallow) or pass a base that shares history with HEAD\n")
 
-	dir := t.TempDir()
-	outside := check.Env{Dir: dir, Vars: map[string]string{"GIT_CEILING_DIRECTORIES": filepath.Dir(dir)}}
+	outside := tree(t, nil)
+	outside.Vars = map[string]string{"GIT_CEILING_DIRECTORIES": filepath.Dir(outside.Dir)}
 	res := against(t, outside, "main")
 	if res.Exit != 2 || !strings.HasPrefix(string(res.Out), "june: error: the touched lines cannot be found because ") ||
 		!strings.HasSuffix(string(res.Out), " is not inside a git work tree. Fix: run june inside the repository, or pass --changed-lines FILE\n") {
@@ -833,8 +840,8 @@ func TestBareJuneInAShallowCloneIsRefused(t *testing.T) {
 
 func TestBareJuneOutsideAGitRepositoryNamesTheFix(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	env := check.Env{Dir: dir, Vars: map[string]string{"GIT_CEILING_DIRECTORIES": filepath.Dir(dir)}}
+	env := tree(t, nil)
+	env.Vars = map[string]string{"GIT_CEILING_DIRECTORIES": filepath.Dir(env.Dir)}
 	res := infer(t, env)
 	if res.Exit != 2 || !strings.HasSuffix(string(res.Out), " is not inside a git work tree. Fix: run june inside the repository, or pass --changed-lines FILE\n") || strings.Contains(string(res.Out), "checked") {
 		t.Errorf("Exit = %d, Out = %q", res.Exit, res.Out)
