@@ -59,7 +59,7 @@ func onGitHub(env Env) bool { return env.Vars["GITHUB_ACTIONS"] == "true" }
 
 // eventBase is the base a GitHub event names: the remote-tracking ref of the branch a pull request
 // targets (actions/checkout fetches it with fetch-depth: 0), or the commit a merge group is queued on.
-// It returns an empty base outside those events and an error for an unreadable or invalid merge group payload.
+// It returns an empty base outside those events and a refusal for an unreadable or invalid merge group payload.
 func eventBase(env Env) (base, source string, err error) {
 	if !onGitHub(env) {
 		return "", "", nil
@@ -73,7 +73,7 @@ func eventBase(env Env) (base, source string, err error) {
 		// GITHUB_BASE_REF is empty for a merge group; the event payload has merge_group.base_sha.
 		data, err := os.ReadFile(env.Vars["GITHUB_EVENT_PATH"])
 		if err != nil {
-			return "", "", fmt.Errorf("the merge group event payload cannot be read (%w). Fix: provide a readable GITHUB_EVENT_PATH, or pass --base REF", err)
+			return "", "", refusef("the merge group event payload cannot be read (%v). Fix: provide a readable GITHUB_EVENT_PATH, or pass --base REF", err)
 		}
 		var payload struct {
 			MergeGroup struct {
@@ -81,7 +81,7 @@ func eventBase(env Env) (base, source string, err error) {
 			} `json:"merge_group"`
 		}
 		if json.Unmarshal(data, &payload) != nil || !isObjectID(payload.MergeGroup.BaseSHA) {
-			return "", "", errors.New("the merge group event payload has no valid merge_group.base_sha. Fix: provide the merge_group event payload in GITHUB_EVENT_PATH, or pass --base REF")
+			return "", "", refusef("the merge group event payload has no valid merge_group.base_sha. Fix: provide the merge_group event payload in GITHUB_EVENT_PATH, or pass --base REF")
 		}
 		return payload.MergeGroup.BaseSHA, sourceMerge, nil
 	}
@@ -116,9 +116,9 @@ func pullRequestEvent(env Env) bool {
 // post-image, not the worktree. A local run includes the worktree and untracked files.
 // source says where a non-empty base came from, so a refusal can name the right fix.
 // ignoreSpace reads the patch with git diff -w, so a line that differs from its old self only in whitespace is not touched.
-// Paths are relative to env.Dir. The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-// A cancelled context returns its error.
-func gitTouched(ctx context.Context, env Env, proj project, base, source string, ignoreSpace bool, skip *excluder, snapshot bool) (touchedSet, scope, *string, error) {
+// Paths are relative to env.Dir. A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+// A git failure that a cancelled context caused is left for the caller to settle as the cancellation.
+func gitTouched(ctx context.Context, env Env, proj project, base, source string, ignoreSpace bool, skip *excluder, snapshot bool) (touchedSet, scope, error) {
 	sc := scope{base: base, source: source}
 	staged := false
 	toRef := ""
@@ -129,10 +129,6 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 			_ = os.RemoveAll(scanDir)
 		}
 	}()
-	refuse := func(format string, a ...any) (touchedSet, scope, *string, error) {
-		msg := fmt.Sprintf(format, a...)
-		return nil, scope{}, &msg, nil
-	}
 	// A caller-resolved GitLab or config base must still yield to pre-commit refs or a GitHub event base.
 	if source != sourceFlag {
 		from, to := env.Vars["PRE_COMMIT_FROM_REF"], env.Vars["PRE_COMMIT_TO_REF"]
@@ -142,7 +138,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 		} else {
 			eb, src, err := eventBase(env)
 			if err != nil {
-				return refuse("%s", err)
+				return nil, scope{}, err
 			}
 			if eb != "" {
 				base = eb
@@ -151,24 +147,21 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 		}
 	}
 	if strings.HasPrefix(base, "-") {
-		return refuse("the base %q is not a git ref. Fix: pass a branch, tag or commit to --base", base)
+		return nil, scope{}, refusef("the base %q is not a git ref. Fix: pass a branch, tag or commit to --base", base)
 	}
 
 	if _, err := git(ctx, env, "", "rev-parse", "--is-inside-work-tree"); err != nil {
-		if ctx.Err() != nil {
-			return nil, scope{}, nil, ctx.Err()
-		}
 		if errors.Is(err, exec.ErrNotFound) {
-			return refuse("git was not found, so the touched lines cannot be found. Fix: install git and put it on PATH, or pass --changed-lines FILE")
+			return nil, scope{}, refusef("git was not found, so the touched lines cannot be found. Fix: install git and put it on PATH, or pass --changed-lines FILE")
 		}
 		said := gitSaid(err)
 		if root, ok := dubiousRoot(said); ok {
-			return refuse("git refuses to use this repository (%s). Fix: git config --global --add safe.directory %s", said, shellQuote(root))
+			return nil, scope{}, refusef("git refuses to use this repository (%s). Fix: git config --global --add safe.directory %s", said, shellQuote(root))
 		}
 		if !strings.Contains(said, "dubious ownership") && (said == "" || strings.Contains(said, "not a git repository")) {
-			return refuse("the touched lines cannot be found because %s is not inside a git work tree. Fix: run june inside the repository, or pass --changed-lines FILE", filepath.Base(env.Dir))
+			return nil, scope{}, refusef("the touched lines cannot be found because %s is not inside a git work tree. Fix: run june inside the repository, or pass --changed-lines FILE", filepath.Base(env.Dir))
 		}
-		return refuse("git could not inspect the repository (%s). Fix: run git rev-parse --is-inside-work-tree to see why", said)
+		return nil, scope{}, refusef("git could not inspect the repository (%s). Fix: run git rev-parse --is-inside-work-tree to see why", said)
 	}
 	if base == "" {
 		if env.Vars["PRE_COMMIT"] == "1" {
@@ -181,15 +174,12 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 			if !pushed {
 				inferred, got = inferBase(ctx, env)
 			}
-			if err := ctx.Err(); err != nil {
-				return nil, scope{}, nil, err
-			}
 			if inferred == "" && onGitHub(env) {
 				event := env.Vars["GITHUB_EVENT_NAME"]
-				return refuse("a %s event has no pull request base, so the touched lines cannot be found. Fix: pass --base REF (for example --base origin/main) with fetch-depth: 0 on actions/checkout, or run june on pull_request", event)
+				return nil, scope{}, refusef("a %s event has no pull request base, so the touched lines cannot be found. Fix: pass --base REF (for example --base origin/main) with fetch-depth: 0 on actions/checkout, or run june on pull_request", event)
 			}
 			if inferred == "" {
-				return refuse("no base branch can be inferred because the current branch has no upstream and the repository has no remote default branch. Fix: pass --base REF, or --changed-lines FILE")
+				return nil, scope{}, refusef("no base branch can be inferred because the current branch has no upstream and the repository has no remote default branch. Fix: pass --base REF, or --changed-lines FILE")
 			}
 			base = inferred
 			sc = scope{base: base, source: got}
@@ -200,54 +190,40 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 	if staged {
 		if head, err := git(ctx, env, "", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
 			mb = head
-		} else if ctx.Err() != nil {
-			return nil, scope{}, nil, ctx.Err()
 		} else {
 			id, err := git(ctx, env, "", "hash-object", "-t", "tree", "--stdin")
 			if err != nil {
-				if ctx.Err() != nil {
-					return nil, scope{}, nil, ctx.Err()
-				}
-				return refuse("git could not name the empty tree (%v). Fix: run git hash-object -t tree --stdin to see why", err)
+				return nil, scope{}, refusef("git could not name the empty tree (%v). Fix: run git hash-object -t tree --stdin to see why", err)
 			}
 			mb = strings.TrimSpace(id)
 			sc.base = mb
 		}
 	} else {
 		if _, err := git(ctx, env, "", "rev-parse", "--verify", "--quiet", base+"^{commit}"); err != nil {
-			if ctx.Err() != nil {
-				return nil, scope{}, nil, ctx.Err()
-			}
 			if sc.source == sourcePull {
-				return refuse("the base %q is not a commit in this repository. Fix: set fetch-depth: 0 on actions/checkout so the pull request base is fetched, or pass an existing branch, tag or commit to --base", base)
+				return nil, scope{}, refusef("the base %q is not a commit in this repository. Fix: set fetch-depth: 0 on actions/checkout so the pull request base is fetched, or pass an existing branch, tag or commit to --base", base)
 			}
 			if sc.source == sourceMerge {
-				return refuse("the merge group base %s is not a commit in this repository. Fix: set fetch-depth: 0 on actions/checkout so the merge group base is fetched", base)
+				return nil, scope{}, refusef("the merge group base %s is not a commit in this repository. Fix: set fetch-depth: 0 on actions/checkout so the merge group base is fetched", base)
 			}
 			if sc.source == sourceMR {
-				return refuse("the merge request diff base %s is not a commit in this repository. Fix: %s", base, fullDepth)
+				return nil, scope{}, refusef("the merge request diff base %s is not a commit in this repository. Fix: %s", base, fullDepth)
 			}
-			return refuse("the base %q is not a commit in this repository. Fix: fetch it, or pass an existing branch, tag or commit to --base", base)
+			return nil, scope{}, refusef("the base %q is not a commit in this repository. Fix: fetch it, or pass an existing branch, tag or commit to --base", base)
 		}
 		end := "HEAD"
 		if toRef != "" {
 			if _, err := git(ctx, env, "", "rev-parse", "--verify", "--quiet", toRef+"^{commit}"); err != nil {
-				if ctx.Err() != nil {
-					return nil, scope{}, nil, ctx.Err()
-				}
-				return refuse("pre-commit's to-ref %q is not a commit in this repository. Fix: fetch it, or pass --base REF or --changed-lines FILE", toRef)
+				return nil, scope{}, refusef("pre-commit's to-ref %q is not a commit in this repository. Fix: fetch it, or pass --base REF or --changed-lines FILE", toRef)
 			}
 			end = toRef
 		}
 		var err error
 		if mb, err = git(ctx, env, "", "merge-base", base, end); err != nil {
-			if ctx.Err() != nil {
-				return nil, scope{}, nil, ctx.Err()
-			}
 			if sc.source == sourceMR {
-				return refuse("HEAD and the merge request diff base %s have no merge base, so the touched lines are unknowable. Fix: %s", base, fullDepth)
+				return nil, scope{}, refusef("HEAD and the merge request diff base %s have no merge base, so the touched lines are unknowable. Fix: %s", base, fullDepth)
 			}
-			return refuse("%s and %q have no merge base, so the touched lines are unknowable. Fix: fetch full history (git fetch --unshallow) or pass a base that shares history with %s", end, base, end)
+			return nil, scope{}, refusef("%s and %q have no merge base, so the touched lines are unknowable. Fix: fetch full history (git fetch --unshallow) or pass a base that shares history with %s", end, base, end)
 		}
 	}
 
@@ -258,33 +234,29 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 	absent := map[string]bool{}
 	excluded := touchedSet{}
 	if local {
-		fresh, notRegular, bad, err := untrackedPython(ctx, env, skip, excluded)
-		if bad != nil || err != nil {
-			return nil, scope{}, bad, err
+		fresh, notRegular, err := untrackedPython(ctx, env, skip, excluded)
+		if err != nil {
+			return nil, scope{}, err
 		}
 		sc.notRegular += notRegular
 		var flagged []string
-		if absent, flagged, bad, err = indexFlags(ctx, env, proj.dir, prefix, skip); bad != nil || err != nil {
-			return nil, scope{}, bad, err
+		if absent, flagged, err = indexFlags(ctx, env, proj.dir, prefix, skip); err != nil {
+			return nil, scope{}, err
 		}
 		// Preserve the caller's index unless untracked files, flags or exclusions need a private overlay.
 		hasGlobs := len(skip.globs)+len(skip.rootGlobs) > 0
 		if len(fresh) > 0 || len(flagged) > 0 || hasGlobs {
 			dir, err := os.MkdirTemp("", "june-git-")
 			if err != nil {
-				return refuse("a temporary git index cannot be created. Fix: check temporary directory permissions and run june again")
+				return nil, scope{}, refusef("a temporary git index cannot be created. Fix: check temporary directory permissions and run june again")
 			}
 			defer func() { _ = os.RemoveAll(dir) }()
-			var bad *string
-			if env, bad, err = overlayIndex(ctx, env, dir, prefix, fresh, flagged); bad != nil || err != nil {
-				return nil, scope{}, bad, err
+			if env, err = overlayIndex(ctx, env, dir, prefix, fresh, flagged); err != nil {
+				return nil, scope{}, err
 			}
 			if hasGlobs {
 				if err := maskExcluded(ctx, env, skip, excluded); err != nil {
-					if ctx.Err() != nil {
-						return nil, scope{}, nil, ctx.Err()
-					}
-					return refuse("excluded files cannot be masked in the temporary git index (%s). Fix: run git status and check temporary directory permissions", gitCause(err))
+					return nil, scope{}, refusef("excluded files cannot be masked in the temporary git index (%s). Fix: run git status and check temporary directory permissions", gitCause(err))
 				}
 			}
 		}
@@ -304,10 +276,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 	nameArgs := append(append([]string{"diff"}, cached...), "--name-status", "--diff-filter=d", "-z", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", "-M", strings.TrimSpace(mb))
 	changes, err := git(ctx, env, "", append(append(nameArgs, tip...), "--")...)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, scope{}, nil, ctx.Err()
-		}
-		return refuse("%s", mergeBaseDiffFailure(sc.base, err))
+		return nil, scope{}, mergeBaseDiffFailure(sc.base, err)
 	}
 	// The names are all the patch needs to be told. Each Python destination has one source that the
 	// full diff paired it with, or none; a patch limited to Python files can pair it otherwise,
@@ -348,10 +317,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 		if !skip.active() {
 			patch, err := git(ctx, env, "", append(args, "--", pythonPathspec)...)
 			if err != nil {
-				if ctx.Err() != nil {
-					return nil, scope{}, nil, ctx.Err()
-				}
-				return refuse("%s", mergeBaseDiffFailure(sc.base, err))
+				return nil, scope{}, mergeBaseDiffFailure(sc.base, err)
 			}
 			parsed = parsePatch(patch)
 			got = renamedFrom(patch)
@@ -382,10 +348,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 			}
 			patch, err := git(ctx, env, "", append(append(args, "--"), specs...)...)
 			if err != nil {
-				if ctx.Err() != nil {
-					return nil, scope{}, nil, ctx.Err()
-				}
-				return refuse("%s", mergeBaseDiffFailure(sc.base, err))
+				return nil, scope{}, mergeBaseDiffFailure(sc.base, err)
 			}
 			// Git pairs renames across every pathspec of one process, so a file in the batch can take
 			// the source of another. A pairing that is not the full diff's is diffed again with no
@@ -404,10 +367,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 				}
 				alone, err := git(ctx, env, "", append(append(args, "--"), specs...)...)
 				if err != nil {
-					if ctx.Err() != nil {
-						return nil, scope{}, nil, ctx.Err()
-					}
-					return refuse("%s", mergeBaseDiffFailure(sc.base, err))
+					return nil, scope{}, mergeBaseDiffFailure(sc.base, err)
 				}
 				if s, ok := parsePatch(alone)[r.to]; ok {
 					parsed[r.to] = s
@@ -421,10 +381,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 		rawArgs := append(append([]string{"diff"}, cached...), "--raw", "--abbrev=64", "--diff-filter=d", "-z", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", "-M", strings.TrimSpace(mb))
 		raw, err := git(ctx, env, "", append(append(rawArgs, tip...), "--")...)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, scope{}, nil, ctx.Err()
-			}
-			return refuse("%s", mergeBaseDiffFailure(sc.base, err))
+			return nil, scope{}, mergeBaseDiffFailure(sc.base, err)
 		}
 		post = parseRaw(raw)
 	}
@@ -442,10 +399,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 		}
 		var err error
 		if blobs, err = readBlobs(ctx, env, shas); err != nil {
-			if ctx.Err() != nil {
-				return nil, scope{}, nil, ctx.Err()
-			}
-			return refuse("git could not read the changed files (%v). Fix: run git status to see why", err)
+			return nil, scope{}, refusef("git could not read the changed files (%v). Fix: run git status to see why", err)
 		}
 	}
 	set := excluded
@@ -457,7 +411,7 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 		if post != nil {
 			blob, ok := post[name]
 			if !ok {
-				return refuse("changed file %q cannot be read. Fix: check its permissions and run june again", rel)
+				return nil, scope{}, refusef("changed file %q cannot be read. Fix: check its permissions and run june again", rel)
 			}
 			if !strings.HasPrefix(blob.mode, "100") {
 				sc.notRegular++
@@ -465,10 +419,10 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 			}
 			content, ok := blobs[blob.sha]
 			if !ok {
-				return refuse("changed file %q cannot be read. Fix: check its permissions and run june again", rel)
+				return nil, scope{}, refusef("changed file %q cannot be read. Fix: check its permissions and run june again", rel)
 			}
 			if err := writeScanFile(&scanDir, rel, content); err != nil {
-				return refuse("a temporary copy of %q cannot be created. Fix: check temporary directory permissions and run june again", rel)
+				return nil, scope{}, refusef("a temporary copy of %q cannot be created. Fix: check temporary directory permissions and run june again", rel)
 			}
 		} else {
 			abs := filepath.Join(env.Dir, filepath.FromSlash(rel))
@@ -478,31 +432,29 @@ func gitTouched(ctx context.Context, env Env, proj project, base, source string,
 				continue
 			}
 			if err != nil {
-				return refuse("changed file %q cannot be inspected. Fix: check its permissions and run june again", rel)
+				return nil, scope{}, refusef("changed file %q cannot be inspected. Fix: check its permissions and run june again", rel)
 			}
 			if !info.Mode().IsRegular() {
 				sc.notRegular++
 				continue
 			}
 			if _, err = os.ReadFile(abs); err != nil {
-				return refuse("changed file %q cannot be read. Fix: check its permissions and run june again", rel)
+				return nil, scope{}, refusef("changed file %q cannot be read. Fix: check its permissions and run june again", rel)
 			}
 		}
 		set[rel] = parsed[name]
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, scope{}, nil, err
+		return nil, scope{}, err
 	}
 	sc.scanDir = scanDir
 	if snapshot {
-		var bad *string
-		sc.files, sc.paths, bad, err = gitStructure(ctx, env, gitRange{mergeBase: strings.TrimSpace(mb), staged: staged, toRef: toRef})
-		if bad != nil || err != nil {
-			return nil, scope{}, bad, err
+		if sc.files, sc.paths, err = gitStructure(ctx, env, gitRange{mergeBase: strings.TrimSpace(mb), staged: staged, toRef: toRef}); err != nil {
+			return nil, scope{}, err
 		}
 	}
 	keepScan = true
-	return set, sc, nil, nil
+	return set, sc, nil
 }
 
 // patchFlags make the zero-context patch a pure function of the trees.
@@ -521,23 +473,16 @@ type rename struct{ from, to string }
 func (r rename) size() int { return 2*(len(r.from)+len(r.to)) + 2*len(":(top,glob)") + 2 }
 
 // untrackedPython lists the regular untracked Python files below env.Dir, ignored files excluded.
-// The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-func untrackedPython(ctx context.Context, env Env, skip *excluder, excluded touchedSet) ([]string, int, *string, error) {
-	refuse := func(format string, a ...any) ([]string, int, *string, error) {
-		msg := fmt.Sprintf(format, a...)
-		return nil, 0, &msg, nil
-	}
+// A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func untrackedPython(ctx context.Context, env Env, skip *excluder, excluded touchedSet) ([]string, int, error) {
 	untracked, err := git(ctx, env, "", "ls-files", "--others", "--exclude-standard", "-z", "--")
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, nil, ctx.Err()
-		}
-		return refuse("git could not list untracked files (%v). Fix: run git status to see why", err)
+		return nil, 0, refusef("git could not list untracked files (%v). Fix: run git status to see why", err)
 	}
 	var names []string
 	var notRegular int
 	if untracked == "" {
-		return nil, 0, nil, nil
+		return nil, 0, nil
 	}
 	for _, name := range strings.Split(strings.TrimSuffix(untracked, "\x00"), "\x00") {
 		if path.Ext(name) != ".py" {
@@ -549,7 +494,7 @@ func untrackedPython(ctx context.Context, env Env, skip *excluder, excluded touc
 		}
 		info, err := os.Lstat(filepath.Join(env.Dir, filepath.FromSlash(name)))
 		if err != nil {
-			return refuse("untracked file %q cannot be inspected. Fix: check its permissions and run june again", name)
+			return nil, 0, refusef("untracked file %q cannot be inspected. Fix: check its permissions and run june again", name)
 		}
 		if info.Mode().IsRegular() {
 			names = append(names, name)
@@ -557,7 +502,7 @@ func untrackedPython(ctx context.Context, env Env, skip *excluder, excluded touc
 			notRegular++
 		}
 	}
-	return names, notRegular, nil, nil
+	return names, notRegular, nil
 }
 
 // maskExcluded keeps index blobs available for rename pairing while preventing git from opening
@@ -600,17 +545,10 @@ func maskExcluded(ctx context.Context, env Env, skip *excluder, excluded touched
 // absent holds the repository paths that a sparse checkout left out of the worktree.
 // flagged lists the entries a diff against the worktree would misread: one marked assume-unchanged,
 // or skip-worktree while its file is present, hides edits. Each is an index line "mode sha stage<TAB>path".
-func indexFlags(ctx context.Context, env Env, root, prefix string, skip *excluder) (absent map[string]bool, flagged []string, bad *string, err error) {
-	refuse := func(format string, a ...any) (map[string]bool, []string, *string, error) {
-		msg := fmt.Sprintf(format, a...)
-		return nil, nil, &msg, nil
-	}
+func indexFlags(ctx context.Context, env Env, root, prefix string, skip *excluder) (absent map[string]bool, flagged []string, err error) {
 	listing, err := git(ctx, env, "", "ls-files", "--stage", "-t", "-v", "-z", "--", ":/")
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, nil, ctx.Err()
-		}
-		return refuse("git could not list tracked files (%s). Fix: run git status to see why", gitCause(err))
+		return nil, nil, refusef("git could not list tracked files (%s). Fix: run git status to see why", gitCause(err))
 	}
 	absent = map[string]bool{}
 	for _, record := range strings.Split(listing, "\x00") {
@@ -633,17 +571,17 @@ func indexFlags(ctx context.Context, env Env, root, prefix string, skip *exclude
 				continue
 			}
 			if err != nil && !errors.Is(err, syscall.ENOTDIR) {
-				return refuse("sparse file %q cannot be inspected. Fix: check its permissions and run june again", name)
+				return nil, nil, refusef("sparse file %q cannot be inspected. Fix: check its permissions and run june again", name)
 			}
 		}
 		flagged = append(flagged, meta+"\t"+path.Join(prefix, name))
 	}
-	return absent, flagged, nil, nil
+	return absent, flagged, nil
 }
 
 // mergeBaseDiffFailure is the refusal for a diff against the merge base with base that git could not run.
-func mergeBaseDiffFailure(base string, err error) string {
-	return fmt.Sprintf("git could not diff against the merge base with %q (%v). Fix: run git diff %s to see why", base, err, base)
+func mergeBaseDiffFailure(base string, err error) error {
+	return refusef("git could not diff against the merge base with %q (%v). Fix: run git diff %s to see why", base, err, base)
 }
 
 // overlayIndex returns env pointing at a private copy of the caller's index, which keeps its stat cache,
@@ -654,26 +592,20 @@ func mergeBaseDiffFailure(base string, err error) string {
 //
 // Only those files are read, so the cost follows them and not the size of the repository.
 // dir holds the copy and is the caller's to remove.
-func overlayIndex(ctx context.Context, env Env, dir, prefix string, fresh, flagged []string) (Env, *string, error) {
-	fail := func(msg string) (Env, *string, error) {
-		if ctx.Err() != nil {
-			return env, nil, ctx.Err()
-		}
-		return env, &msg, nil
-	}
+func overlayIndex(ctx context.Context, env Env, dir, prefix string, fresh, flagged []string) (Env, error) {
 	const prepare = "a temporary git index cannot be prepared. Fix: run git status and check temporary directory permissions"
 	located, err := git(ctx, env, "", "rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
-		return fail(fmt.Sprintf("git could not locate its index (%s). Fix: run git status to see why", gitCause(err)))
+		return Env{}, refusef("git could not locate its index (%s). Fix: run git status to see why", gitCause(err))
 	}
 	real := strings.TrimSuffix(located, "\n")
 	copyTo := filepath.Join(dir, "index")
 	if data, err := os.ReadFile(real); err == nil {
 		if err := os.WriteFile(copyTo, data, 0o600); err != nil {
-			return fail(prepare)
+			return Env{}, refusef(prepare)
 		}
 	} else if !os.IsNotExist(err) {
-		return fail(prepare)
+		return Env{}, refusef(prepare)
 	}
 	vars := make(map[string]string, len(env.Vars)+1)
 	for k, v := range env.Vars {
@@ -690,7 +622,7 @@ func overlayIndex(ctx context.Context, env Env, dir, prefix string, fresh, flagg
 	if len(fresh) > 0 {
 		empty, err := git(ctx, env, "", "hash-object", "--stdin")
 		if err != nil {
-			return fail(fmt.Sprintf("git could not prepare untracked files (%s). Fix: run git status to see why", gitCause(err)))
+			return Env{}, refusef("git could not prepare untracked files (%s). Fix: run git status to see why", gitCause(err))
 		}
 		for _, name := range fresh {
 			mode := "100644"
@@ -701,9 +633,9 @@ func overlayIndex(ctx context.Context, env Env, dir, prefix string, fresh, flagg
 		}
 	}
 	if _, err := git(ctx, env, entries.String(), "-c", "core.ignorestat=false", "update-index", "--no-split-index", "-z", "--index-info"); err != nil {
-		return fail(fmt.Sprintf("a temporary git index cannot be prepared (%s). Fix: run git status and check temporary directory permissions", gitCause(err)))
+		return Env{}, refusef("a temporary git index cannot be prepared (%s). Fix: run git status and check temporary directory permissions", gitCause(err))
 	}
-	return env, nil, nil
+	return env, nil
 }
 
 // postBlob is one destination in a raw diff: mode is the git file mode and sha is the post-image blob.

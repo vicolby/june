@@ -106,11 +106,8 @@ func Init(ctx context.Context, env Env, req InitRequest) (Result, error) {
 		return refuse(out, fmt.Sprintf("unknown CI provider %q. Fix: use june init --ci github or june init --ci gitlab", provider)), nil
 	}
 	root, prefix, err := repoLocation(ctx, env)
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
 	if err != nil {
-		return refuse(out, err.Error()), nil
+		return settle(ctx, out, err)
 	}
 	if root == "" {
 		return refuse(out, "june init requires a git repository. Fix: run june init inside a git work tree"), nil

@@ -88,35 +88,26 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	}
 	req.Format = formatFor(env, req)
 	req.stepSummary = env.Vars["GITHUB_STEP_SUMMARY"]
-	proj, bad := findProject(ctx, env)
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
-	if bad != nil {
-		return refuse(req, *bad), nil
+	proj, err := findProject(ctx, env)
+	if err != nil {
+		return settle(ctx, req, err)
 	}
 	req.root = proj.prefix
-	skip, bad := excludes(env, proj, req)
-	if bad != nil {
-		return refuse(req, *bad), nil
-	}
-	rs, refusal, err := load(ctx, env, proj, req.Rules, "", req)
-	if refusal != nil {
-		return *refusal, nil
-	}
+	skip, err := excludes(env, proj, req)
 	if err != nil {
-		return Result{}, err
+		return settle(ctx, req, err)
+	}
+	rs, err := load(ctx, env, proj, req.Rules, "")
+	if err != nil {
+		return settle(ctx, req, err)
 	}
 
-	touched, sc, bad, err := findTouched(ctx, env, req, proj, skip, rs.HasStructure())
+	touched, sc, err := findTouched(ctx, env, req, proj, skip, rs.HasStructure())
 	if sc.scanDir != "" {
 		defer func() { _ = os.RemoveAll(sc.scanDir) }()
 	}
 	if err != nil {
-		return Result{}, err
-	}
-	if bad != nil {
-		return refuse(req, *bad), nil
+		return settle(ctx, req, err)
 	}
 
 	root := env.Dir
@@ -127,24 +118,20 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	files, excluded := skip.filter(changedPython)
 	scanned, err := rs.Scan(ctx, root, proj.prefix, files)
 	if err != nil {
-		if ctx.Err() != nil {
-			return Result{}, ctx.Err()
-		}
 		var unreadable *rules.ReadError
 		if errors.As(err, &unreadable) {
-			return refuse(req, "changed file "+unreadable.File+" cannot be read. Fix: check its permissions"), nil
+			err = refusef("changed file %s cannot be read. Fix: check its permissions", unreadable.File)
+		} else {
+			err = refusef("ast-grep failed while scanning (%v). Fix: run ast-grep scan on the changed files to see why", err)
 		}
-		return refuse(req, "ast-grep failed while scanning ("+err.Error()+"). Fix: run ast-grep scan on the changed files to see why"), nil
+		return settle(ctx, req, err)
 	}
 
 	var ds []diag.Diagnostic
 	var st structureVerdict
 	if rs.HasStructure() {
-		var bad *string
-		if st, bad, err = judgeStructure(ctx, env, proj, req, sc, skip, rs); err != nil {
-			return Result{}, err
-		} else if bad != nil {
-			return refuse(req, *bad), nil
+		if st, err = judgeStructure(ctx, env, proj, req, sc, skip, rs); err != nil {
+			return settle(ctx, req, err)
 		}
 		ds = append(ds, st.diags...)
 	}
@@ -315,19 +302,13 @@ func Verify(ctx context.Context, env Env, v VerifyRequest) (Result, error) {
 	if req.Format == diag.GitLab {
 		req.Format = diag.Text // verify has no findings, and an empty report would stand for a clean check
 	}
-	proj, bad := findProject(ctx, env)
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
-	if bad != nil {
-		return refuse(req, *bad), nil
-	}
-	rs, refusal, err := load(ctx, env, proj, v.Rules, v.Rule, req)
-	if refusal != nil {
-		return *refusal, nil
-	}
+	proj, err := findProject(ctx, env)
 	if err != nil {
-		return Result{}, err
+		return settle(ctx, req, err)
+	}
+	rs, err := load(ctx, env, proj, v.Rules, v.Rule)
+	if err != nil {
+		return settle(ctx, req, err)
 	}
 	return render(req, 0, nil, fmt.Sprintf("june: verified %s, %s with ast-grep %s", count(rs.Rules(), "rule"), count(rs.Examples(), "example"), rs.Version())), nil
 }
@@ -339,12 +320,9 @@ func New(ctx context.Context, env Env, dirs []string, id string) (Result, error)
 		return Result{}, errors.New("check: Env.Dir is empty")
 	}
 	req := Request{Format: diag.Text}
-	proj, bad := findProject(ctx, env)
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
-	if bad != nil {
-		return refuse(req, *bad), nil
+	proj, err := findProject(ctx, env)
+	if err != nil {
+		return settle(ctx, req, err)
 	}
 	if len(dirs) == 0 {
 		dirs = proj.rulesDirs(env)
@@ -386,15 +364,13 @@ func ASTGrep(ctx context.Context) string {
 }
 
 // load verifies the rules in dirs, or the examples of only the one rule with that id when it is not empty.
-// A rule fault comes back as a refusal.
-// Cancellation comes back as an error, and wins over a fault that cancellation caused.
-func load(ctx context.Context, env Env, proj project, dirs []string, only string, req Request) (*rules.RuleSet, *Result, error) {
+// A missing rules directory or a rule fault comes back as a refusal.
+func load(ctx context.Context, env Env, proj project, dirs []string, only string) (*rules.RuleSet, error) {
 	if len(dirs) == 0 {
 		dirs = proj.rulesDirs(env)
 		if len(proj.cfg.Rules) == 0 {
 			if _, err := os.Stat(resolve(env.Dir, dirs[0])); errors.Is(err, fs.ErrNotExist) {
-				res := refuse(req, "no rules to run: june ships no rules. Fix: supply rules with --rules DIR, list them under rules in "+defaultConfig+", or put them in "+defaultRules)
-				return nil, &res, nil
+				return nil, refusef("no rules to run: june ships no rules. Fix: supply rules with --rules DIR, list them under rules in %s, or put them in %s", defaultConfig, defaultRules)
 			}
 		}
 	}
@@ -410,14 +386,10 @@ func load(ctx context.Context, env Env, proj project, dirs []string, only string
 	} else {
 		rs, faults = rules.Load(ctx, abs...)
 	}
-	if err := ctx.Err(); err != nil && len(faults) > 0 {
-		return nil, nil, err
-	}
 	if len(faults) > 0 {
-		res := refuseWith(req, faultDiagnostics(env.Dir, dirs, faults)...)
-		return nil, &res, nil
+		return nil, faultRefusal(faultDiagnostics(env.Dir, dirs, faults))
 	}
-	return rs, nil, nil
+	return rs, nil
 }
 
 // distinct drops a directory that an earlier one already names, so the same directory never conflicts with itself.
@@ -477,7 +449,7 @@ func formatFor(env Env, req Request) diag.Format {
 
 // findTouched picks the touched-line adapter: the supplied list, else git against Base or an inferred base.
 // The scope is zero for a supplied list. The touched set is never "every line": what cannot be known is refused.
-func findTouched(ctx context.Context, env Env, req Request, proj project, skip *excluder, snapshot bool) (touchedSet, scope, *string, error) {
+func findTouched(ctx context.Context, env Env, req Request, proj project, skip *excluder, snapshot bool) (touchedSet, scope, error) {
 	if req.Changed == nil {
 		if req.Base != "" {
 			return gitTouched(ctx, env, proj, req.Base, sourceFlag, req.IgnoreSpace, skip, snapshot)
@@ -491,26 +463,28 @@ func findTouched(ctx context.Context, env Env, req Request, proj project, skip *
 		return gitTouched(ctx, env, proj, "", "", req.IgnoreSpace, skip, snapshot)
 	}
 	if req.IgnoreSpace {
-		msg := "--ignore-whitespace has no effect on --changed-lines, which already names the touched lines. Fix: drop --ignore-whitespace, or drop --changed-lines to let june read git"
-		return nil, scope{}, &msg, nil
+		return nil, scope{}, refusef("--ignore-whitespace has no effect on --changed-lines, which already names the touched lines. Fix: drop --ignore-whitespace, or drop --changed-lines to let june read git")
 	}
 	var touched touchedSet
 	var paths pathChanges
-	var bad *string
+	var readErr error
 	read := make(chan struct{})
 	go func() {
-		touched, paths, bad = readTouched(proj, req.Changed, skip)
+		touched, paths, readErr = readTouched(proj, req.Changed, skip)
 		close(read)
 	}()
 	select {
 	case <-ctx.Done():
-		return nil, scope{}, nil, ctx.Err()
+		return nil, scope{}, ctx.Err()
 	case <-read:
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, scope{}, nil, err
+		return nil, scope{}, err
 	}
-	return touched, scope{paths: paths}, bad, nil
+	if readErr != nil {
+		return nil, scope{}, readErr
+	}
+	return touched, scope{paths: paths}, nil
 }
 
 // onGitLab reports whether the run is a GitLab CI job.
@@ -537,6 +511,47 @@ func mergeRequestBase(ctx context.Context, env Env) string {
 	default:
 		return env.Vars["CI_MERGE_REQUEST_DIFF_BASE_SHA"]
 	}
+}
+
+// refusal is the error for a run that cannot produce a verdict, as opposed to an internal failure.
+// msg is a complete "<cause>. Fix: <instruction>" sentence; diags, when set, are the failures that already carry
+// the file and rule they concern, and replace msg in the rendering.
+type refusal struct {
+	msg   string
+	diags []diag.Diagnostic
+}
+
+func (r *refusal) Error() string { return r.msg }
+
+// refusef is a refusal worded by format and a.
+func refusef(format string, a ...any) error {
+	return &refusal{msg: fmt.Sprintf(format, a...)}
+}
+
+// faultRefusal is the refusal for rule faults, which keep their own file and rule in the report.
+func faultRefusal(ds []diag.Diagnostic) error {
+	msgs := make([]string, len(ds))
+	for i, d := range ds {
+		msgs[i] = d.Msg
+	}
+	return &refusal{msg: strings.Join(msgs, "; "), diags: ds}
+}
+
+// settle is the one place a failed run becomes a result or an error.
+// Cancellation wins, since it explains any failure it caused: it comes back as the context's error.
+// Otherwise a refusal is rendered as the verdict of exit 2, and anything else is an internal error.
+func settle(ctx context.Context, req Request, err error) (Result, error) {
+	if cerr := ctx.Err(); cerr != nil {
+		return Result{}, cerr
+	}
+	var r *refusal
+	if errors.As(err, &r) {
+		if r.diags != nil {
+			return refuseWith(req, r.diags...), nil
+		}
+		return refuse(req, r.msg), nil
+	}
+	return Result{}, err
 }
 
 // refuse explains why there is no verdict. A GitLab refusal is text only, since a report would read as a clean run;

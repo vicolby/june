@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -40,44 +39,39 @@ type project struct {
 }
 
 // repoLocation is the repository root above env.Dir and env.Dir's path under it, slash-separated with a trailing slash.
-// Both are "" outside git.
+// Both are "" outside git. A git that cannot be used is a refusal.
 func repoLocation(ctx context.Context, env Env) (root, prefix string, err error) {
 	out, err := git(ctx, env, "", "rev-parse", "--show-toplevel", "--show-prefix")
-	if ctx.Err() != nil {
-		return "", "", ctx.Err()
-	}
 	said := gitSaid(err)
 	if strings.HasPrefix(said, "fatal: not a git repository") {
 		return "", "", nil
 	}
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return "", "", errors.New("git was not found, so the repository root cannot be found. Fix: install git and put it on PATH")
+			return "", "", refusef("git was not found, so the repository root cannot be found. Fix: install git and put it on PATH")
 		}
 		if root, ok := dubiousRoot(said); ok {
-			return "", "", fmt.Errorf("git refuses to use this repository (%s). Fix: git config --global --add safe.directory %s", said, shellQuote(root))
+			return "", "", refusef("git refuses to use this repository (%s). Fix: git config --global --add safe.directory %s", said, shellQuote(root))
 		}
-		return "", "", fmt.Errorf("git could not inspect the repository (%s). Fix: run git rev-parse --is-inside-work-tree to see why", gitCause(err))
+		return "", "", refusef("git could not inspect the repository (%s). Fix: run git rev-parse --is-inside-work-tree to see why", gitCause(err))
 	}
 	top, pre, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
 	return filepath.Clean(top), pre, nil
 }
 
 // findProject locates the project and reads its config.
-// The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-func findProject(ctx context.Context, env Env) (project, *string) {
+// A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func findProject(ctx context.Context, env Env) (project, error) {
 	p := project{dir: env.Dir}
 	root, prefix, err := repoLocation(ctx, env)
 	if err != nil {
-		msg := err.Error()
-		return p, &msg
+		return project{}, err
 	}
 	if root != "" {
 		p.dir, p.prefix, p.git = root, prefix, true
 	}
 	if _, err := os.Lstat(resolve(p.dir, ".june/config.yaml")); err == nil {
-		msg := ".june/config.yaml is not read. Fix: rename it to " + defaultConfig
-		return p, &msg
+		return project{}, refusef(".june/config.yaml is not read. Fix: rename it to %s", defaultConfig)
 	}
 	raw, err := os.ReadFile(resolve(p.dir, defaultConfig))
 	switch {
@@ -92,13 +86,11 @@ func findProject(ctx context.Context, env Env) (project, *string) {
 			}
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			msg := defaultConfig + " is not a valid june config (" + strings.Join(strings.Fields(err.Error()), " ") + "). Fix: keep one YAML document whose keys are rules (a list of directories), base (a git ref) and exclude (a list of globs)"
-			return p, &msg
+			return project{}, refusef("%s is not a valid june config (%s). Fix: keep one YAML document whose keys are rules (a list of directories), base (a git ref) and exclude (a list of globs)", defaultConfig, strings.Join(strings.Fields(err.Error()), " "))
 		}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
-		msg := defaultConfig + " cannot be read. Fix: make it a readable file"
-		return p, &msg
+		return project{}, refusef("%s cannot be read. Fix: make it a readable file", defaultConfig)
 	}
 	return p, nil
 }
@@ -134,8 +126,8 @@ func sameDir(a, b string) bool {
 }
 
 // excludes builds the filter that keeps paths out of the check: the config's globs, the request's own, and the narrowing to its paths.
-// The returned message is a complete "<cause>. Fix: <instruction>" refusal.
-func excludes(env Env, p project, req Request) (*excluder, *string) {
+// A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func excludes(env Env, p project, req Request) (*excluder, error) {
 	ex := &excluder{}
 	for _, g := range p.cfg.Exclude {
 		seg, ok := pathglob.Parse(g)
@@ -157,17 +149,14 @@ func excludes(env Env, p project, req Request) (*excluder, *string) {
 	all := false
 	for _, arg := range req.Paths {
 		if filepath.IsAbs(arg) {
-			msg := fmt.Sprintf("the path %q is not relative to the working directory. Fix: pass a path relative to the working directory", arg)
-			return nil, &msg
+			return nil, refusef("the path %q is not relative to the working directory. Fix: pass a path relative to the working directory", arg)
 		}
 		rel := path.Clean(filepath.ToSlash(arg))
 		if !isLocal(rel) {
-			msg := fmt.Sprintf("the path %q is outside the working directory. Fix: pass files or directories under the working directory, or run june from a directory that holds them", arg)
-			return nil, &msg
+			return nil, refusef("the path %q is outside the working directory. Fix: pass files or directories under the working directory, or run june from a directory that holds them", arg)
 		}
 		if _, err := os.Stat(resolve(env.Dir, rel)); err != nil {
-			msg := fmt.Sprintf("the path %q does not exist. Fix: pass an existing file or directory relative to the working directory", arg)
-			return nil, &msg
+			return nil, refusef("the path %q does not exist. Fix: pass an existing file or directory relative to the working directory", arg)
 		}
 		if rel == "." {
 			all = true
@@ -181,9 +170,8 @@ func excludes(env Env, p project, req Request) (*excluder, *string) {
 	return ex, nil
 }
 
-func badGlob(g string) *string {
-	msg := fmt.Sprintf("the exclude pattern %q is not a valid glob. Fix: write a path glob relative to the working directory, such as vendor/** or **/*_pb2.py", g)
-	return &msg
+func badGlob(g string) error {
+	return refusef("the exclude pattern %q is not a valid glob. Fix: write a path glob relative to the working directory, such as vendor/** or **/*_pb2.py", g)
 }
 
 // excluder is the set of exclude globs and the paths a run is narrowed to.
