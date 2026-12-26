@@ -35,7 +35,7 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 	var bad *string
 	var err error
 	if files == nil {
-		files, bad, err = worktreeFiles(ctx, env, proj)
+		files, bad, err = worktreeFiles(ctx, env, proj, skip, paths)
 	}
 	if bad != nil || err != nil {
 		return v, bad, err
@@ -137,22 +137,29 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 
 // worktreeFiles lists the files of the project as they are now: tracked and untracked ones that git does not ignore
 // inside a repository, every file outside one.
-func worktreeFiles(ctx context.Context, env Env, proj project) ([]string, *string, error) {
+func worktreeFiles(ctx context.Context, env Env, proj project, skip *excluder, paths pathChanges) ([]string, *string, error) {
 	refuse := func(msg string) ([]string, *string, error) { return nil, &msg, nil }
 	if !proj.git {
 		var files []string
 		err := filepath.WalkDir(proj.dir, func(p string, d fs.DirEntry, err error) error {
+			rel, relErr := filepath.Rel(proj.dir, p)
+			if relErr != nil {
+				return relErr
+			}
+			rel = filepath.ToSlash(rel)
+			if rel != "." && skip.matched(rel) {
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			if err != nil {
 				return err
 			}
-			if d.IsDir() {
-				return nil
+			if !d.IsDir() {
+				files = append(files, rel)
 			}
-			rel, err := filepath.Rel(proj.dir, p)
-			if err == nil {
-				files = append(files, filepath.ToSlash(rel))
-			}
-			return err
+			return nil
 		})
 		if err != nil {
 			return refuse("the project tree cannot be listed (" + err.Error() + "). Fix: check its permissions")
@@ -169,24 +176,45 @@ func worktreeFiles(ctx context.Context, env Env, proj project) ([]string, *strin
 	if err != nil {
 		return fail(err)
 	}
+	gone := map[string]bool{}
+	for _, p := range paths.deleted {
+		gone[p] = true
+	}
+	for _, p := range paths.added {
+		delete(gone, p)
+	}
 	var files []string
+records:
 	for _, record := range splitNUL(listed) {
 		p := record[2:]
-		info, err := os.Lstat(filepath.Join(proj.dir, filepath.FromSlash(p)))
-		if errors.Is(err, fs.ErrNotExist) {
-			if record[0] == 'S' {
-				files = append(files, p)
+		parts := strings.Split(p, "/")
+		for i := range parts {
+			prefix := strings.Join(parts[:i+1], "/")
+			if skip.matched(skip.fromRoot(prefix)) {
+				if !gone[p] {
+					files = append(files, p)
+				}
+				continue records
 			}
-			continue
-		}
-		if errors.Is(err, syscall.ENOTDIR) {
-			continue
-		}
-		if err != nil {
-			return fail(err)
-		}
-		if !info.IsDir() {
-			files = append(files, p)
+			info, err := os.Lstat(filepath.Join(proj.dir, filepath.FromSlash(prefix)))
+			if errors.Is(err, fs.ErrNotExist) {
+				if record[0] == 'S' {
+					files = append(files, p)
+				}
+				continue records
+			}
+			if errors.Is(err, syscall.ENOTDIR) {
+				continue records
+			}
+			if err != nil {
+				return fail(err)
+			}
+			if !info.IsDir() {
+				if i == len(parts)-1 {
+					files = append(files, p)
+				}
+				continue records
+			}
 		}
 	}
 	return compact(files), nil, nil

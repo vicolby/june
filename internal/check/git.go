@@ -270,7 +270,7 @@ func gitTouched(ctx context.Context, env Env, base, source string, ignoreSpace b
 		}
 		sc.notRegular += notRegular
 		var flagged []string
-		if absent, flagged, bad, err = indexFlags(ctx, env, prefix); bad != nil || err != nil {
+		if absent, flagged, bad, err = indexFlags(ctx, env, prefix, skip); bad != nil || err != nil {
 			return nil, scope{}, bad, err
 		}
 		// Preserve the caller's index unless untracked files, flags or exclusions need a private overlay.
@@ -604,7 +604,7 @@ func maskExcluded(ctx context.Context, env Env, skip *excluder, excluded touched
 // absent holds the repository paths that a sparse checkout left out of the worktree.
 // flagged lists the entries a diff against the worktree would misread: one marked assume-unchanged,
 // or skip-worktree while its file is present, hides edits. Each is an index line "mode sha stage<TAB>path".
-func indexFlags(ctx context.Context, env Env, prefix string) (absent map[string]bool, flagged []string, bad *string, err error) {
+func indexFlags(ctx context.Context, env Env, prefix string, skip *excluder) (absent map[string]bool, flagged []string, bad *string, err error) {
 	refuse := func(format string, a ...any) (map[string]bool, []string, *string, error) {
 		msg := fmt.Sprintf(format, a...)
 		return nil, nil, &msg, nil
@@ -628,6 +628,9 @@ func indexFlags(ctx context.Context, env Env, prefix string) (absent map[string]
 		}
 		_, name, _ := strings.Cut(entry, "\t")
 		if tag == 'S' || tag == 's' {
+			if skip.matched(name) {
+				continue
+			}
 			_, err := os.Lstat(filepath.Join(env.Dir, filepath.FromSlash(name)))
 			if os.IsNotExist(err) {
 				absent[path.Join(prefix, name)] = true // skip-worktree: a diff never looks at the worktree for it

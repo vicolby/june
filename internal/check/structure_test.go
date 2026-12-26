@@ -698,3 +698,184 @@ func TestStructureSuppliedListUsesCurrentEntryKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestStructureRejectsDescendantsBelowSymlinkReplacements(t *testing.T) {
+	for _, rule := range []string{"require", "allow"} {
+		for _, sparse := range []bool{false, true} {
+			for _, dangling := range []bool{false, true} {
+				name := rule
+				if sparse {
+					name += "/sparse"
+				}
+				if dangling {
+					name += "/dangling"
+				}
+				t.Run(name, func(t *testing.T) {
+					body := "require: [config/]\n"
+					valid := "[app/config/settings.yml]"
+					if rule == "allow" {
+						body = "require: [main.py]\nallow: ['*/']\nextra: error\n"
+						valid = "[app/main.py, app/config/settings.yml]"
+					}
+					env := repo(t, map[string]string{
+						"app/main.py": "x = 1\n", "app/config/settings.yml": "settings\n",
+						".june/rules/LINK.yml":                 "id: LINK\nkind: structure\nseverity: error\nmessage: 'Fix: restore the directory'\nmatch: app/\n" + body,
+						".june/rules/rule-tests/LINK-test.yml": "id: LINK\nvalid: [" + valid + "]\ninvalid: [[app/wrong.txt]]\n",
+					})
+					if sparse {
+						git(t, env.Dir, "update-index", "--skip-worktree", "app/config/settings.yml")
+					}
+					if err := os.Mkdir(filepath.Join(env.Dir, "configs"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(filepath.Join(env.Dir, "app/config/settings.yml"), filepath.Join(env.Dir, "configs/settings.yml")); err != nil {
+						t.Fatal(err)
+					}
+					remove(t, env, "app/config")
+					target := "../configs"
+					if dangling {
+						target = "../missing"
+					}
+					if err := os.Symlink(target, filepath.Join(env.Dir, "app/config")); err != nil {
+						t.Fatal(err)
+					}
+					write(t, filepath.Join(env.Dir, "app/other/keep.txt"), "keep\n")
+					for _, dir := range []string{env.Dir, filepath.Join(env.Dir, "app")} {
+						for _, excluded := range []string{"", "**/settings.yml", "config"} {
+							req := check.Request{Changed: strings.NewReader("app/config/settings.yml:deleted\napp/config:added\nconfigs/settings.yml:added\napp/other/keep.txt:added\n")}
+							if excluded != "" {
+								pattern := excluded
+								if excluded == "config" && dir == env.Dir {
+									pattern = "app/config"
+								}
+								req.Exclude = []string{pattern}
+							}
+							res, err := check.Change(context.Background(), check.Env{Dir: dir}, req)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if rule == "allow" && excluded == "config" {
+								if res.Exit != 0 || len(res.Diags) != 0 {
+									t.Errorf("excluded symlink: Exit = %d, Out = %s, want a clean verdict", res.Exit, res.Out)
+								}
+								continue
+							}
+							want := "missing app/config/. Fix: restore the directory"
+							if rule == "allow" {
+								want = "unexpected app/config. Fix: restore the directory"
+							}
+							if res.Exit != 1 || len(res.Diags) != 1 || res.Diags[0].Msg != want {
+								t.Errorf("Exit = %d, diagnostics = %+v, Out =\n%s\nwant the symlink treated as a leaf from %s with exclude %q", res.Exit, res.Diags, res.Out, dir, excluded)
+							}
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestStructureDiscoveryIgnoresInaccessibleExcludedDirectories(t *testing.T) {
+	for _, mode := range []string{"nongit", "list", "git", "sparse-list", "sparse-git"} {
+		for _, config := range []bool{false, true} {
+			for _, active := range []bool{false, true} {
+				name := mode
+				if config {
+					name += "/config"
+				} else {
+					name += "/flag"
+				}
+				if active {
+					name += "/active"
+				} else {
+					name += "/content-only"
+				}
+				t.Run(name, func(t *testing.T) {
+					files := map[string]string{
+						"app/main.py": "x = 1\n", "vendor/hidden.py": "x = 1\n",
+						".june/rules/ACCESS.yml":                 "id: ACCESS\nkind: structure\nseverity: error\nmessage: 'Fix: restore main'\nmatch: app/\nrequire: [main.py]\n",
+						".june/rules/rule-tests/ACCESS-test.yml": "id: ACCESS\nvalid: [[app/main.py]]\ninvalid: [[app/other.txt]]\n",
+					}
+					if config {
+						files[".june/config.yml"] = "exclude: [vendor]\n"
+					}
+					var env check.Env
+					if mode == "nongit" {
+						env = tree(t, files)
+					} else {
+						env = repo(t, files)
+					}
+					if strings.HasPrefix(mode, "sparse-") {
+						git(t, env.Dir, "update-index", "--skip-worktree", "vendor/hidden.py")
+					}
+					list := "app/main.py:1\n"
+					if active {
+						write(t, filepath.Join(env.Dir, "app/new.txt"), "new\n")
+						list += "app/new.txt:added\n"
+					}
+					vendor := filepath.Join(env.Dir, "vendor")
+					if err := os.Chmod(vendor, 0); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(vendor, 0o755) })
+					if _, err := os.ReadDir(vendor); err == nil {
+						t.Skip("permissions do not prevent directory reads on this platform")
+					}
+					for _, dir := range []string{env.Dir, filepath.Join(env.Dir, "app")} {
+						if dir != env.Dir && (!config || mode == "nongit") {
+							continue
+						}
+						req := check.Request{Changed: strings.NewReader(list)}
+						if strings.HasSuffix(mode, "git") && mode != "nongit" {
+							req.Base, req.Changed = "main", nil
+						}
+						if !config {
+							req.Exclude = []string{"vendor"}
+						}
+						res, err := check.Change(context.Background(), check.Env{Dir: dir}, req)
+						if err != nil || res.Exit != 0 || len(res.Diags) != 0 {
+							t.Errorf("Change = %d, %s, %v, want excluded inaccessible paths to leave a clean verdict from %s", res.Exit, res.Out, err, dir)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestStructureDiscoveryRefusesInaccessibleIncludedDirectories(t *testing.T) {
+	for _, mode := range []string{"nongit", "list", "sparse-git"} {
+		t.Run(mode, func(t *testing.T) {
+			files := map[string]string{
+				"app/main.py": "x = 1\n", "vendor/hidden.py": "x = 1\n",
+				".june/rules/ACCESS.yml":                 "id: ACCESS\nkind: structure\nseverity: error\nmessage: 'Fix: restore main'\nmatch: app/\nrequire: [main.py]\n",
+				".june/rules/rule-tests/ACCESS-test.yml": "id: ACCESS\nvalid: [[app/main.py]]\ninvalid: [[app/other.txt]]\n",
+			}
+			var env check.Env
+			if mode == "nongit" {
+				env = tree(t, files)
+			} else {
+				env = repo(t, files)
+			}
+			if mode == "sparse-git" {
+				git(t, env.Dir, "update-index", "--skip-worktree", "vendor/hidden.py")
+			}
+			vendor := filepath.Join(env.Dir, "vendor")
+			if err := os.Chmod(vendor, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(vendor, 0o755) })
+			if _, err := os.ReadDir(vendor); err == nil {
+				t.Skip("permissions do not prevent directory reads on this platform")
+			}
+			req := check.Request{Changed: strings.NewReader("app/main.py:1\n")}
+			if mode == "sparse-git" {
+				req.Base, req.Changed = "main", nil
+			}
+			res, err := check.Change(context.Background(), env, req)
+			if err != nil || res.Exit != 2 {
+				t.Errorf("Change = %d, %s, %v, want a refusal for inaccessible included paths", res.Exit, res.Out, err)
+			}
+		})
+	}
+}
