@@ -42,18 +42,7 @@ func judgeStructure(ctx context.Context, env Env, proj project, req Request, sc 
 		rel, ok := strings.CutPrefix(p, proj.prefix)
 		return ok && !skip.excluded(rel)
 	}
-	var added, deleted []string
-	for _, p := range paths.added {
-		if inScope(p) {
-			added = append(added, p)
-		}
-	}
-	for _, p := range paths.deleted {
-		if inScope(p) {
-			deleted = append(deleted, p)
-		}
-	}
-	found, checked := rs.Structure(files, added, deleted)
+	found, checked := rs.Structure(files, paths.added, paths.deleted, inScope)
 	v.checked = checked
 	for _, f := range found {
 		d := diag.Diagnostic{

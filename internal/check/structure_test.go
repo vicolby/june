@@ -530,3 +530,84 @@ func TestStructureRefRangeUsesItsCommitTree(t *testing.T) {
 		t.Errorf("Exit = %d, Out =\n%s\nwant the committed deletion despite the restored worktree file", res.Exit, res.Out)
 	}
 }
+
+func TestStructureScopePreservesDirectoryHistory(t *testing.T) {
+	for _, snapshot := range []string{"local", "assumed", "ignorestat", "committed", "staged", "refs", "list"} {
+		for _, scope := range []string{"exclude", "config", "paths", "subdirectory"} {
+			for _, old := range []bool{false, true} {
+				name := snapshot + "/" + scope + "/new"
+				if old {
+					name = snapshot + "/" + scope + "/old"
+				}
+				t.Run(name, func(t *testing.T) {
+					files := map[string]string{
+						"app/main.py":                            "x = 1\n",
+						".june/rules/LAYOUT.yml":                 "id: LAYOUT\nkind: structure\nseverity: error\nmessage: 'Fix: move the extra entry'\nmatch: app/\nrequire: [main.py]\nextra: error\n",
+						".june/rules/rule-tests/LAYOUT-test.yml": "id: LAYOUT\nvalid: [[app/main.py]]\ninvalid: [[app/main.py, app/stray.py]]\n",
+					}
+					if old {
+						files["app/helpers/generated.py"] = "x = 1\n"
+					}
+					if scope == "config" {
+						files[".june/config.yml"] = "exclude: ['**/generated.py']\n"
+					}
+					env := repo(t, files)
+					if snapshot == "assumed" && old {
+						git(t, env.Dir, "update-index", "--assume-unchanged", "app/helpers/generated.py")
+					}
+					if snapshot == "ignorestat" {
+						git(t, env.Dir, "config", "core.ignorestat", "true")
+						git(t, env.Dir, "update-index", "--really-refresh")
+					}
+					status := "added"
+					if old {
+						remove(t, env, "app/helpers/generated.py")
+						status = "deleted"
+					} else {
+						write(t, filepath.Join(env.Dir, "app/helpers/generated.py"), "x = 1\n")
+					}
+					write(t, filepath.Join(env.Dir, "app/helpers/manual/inside.py"), "x = 1\n")
+					req := check.Request{Base: "main", Legacy: true}
+					switch snapshot {
+					case "committed":
+						commit(t, env)
+					case "staged":
+						git(t, env.Dir, "add", "-A")
+						env.Vars = map[string]string{"PRE_COMMIT": "1"}
+						req.Base = ""
+					case "refs":
+						commit(t, env)
+						env.Vars = map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"}
+						req.Base = ""
+					case "list":
+						req.Changed = strings.NewReader("app/helpers/generated.py:" + status + "\napp/helpers/manual/inside.py:added\n")
+					}
+					switch scope {
+					case "exclude":
+						req.Exclude = []string{"**/generated.py"}
+					case "paths":
+						req.Paths = []string{"app/helpers/manual"}
+					case "subdirectory":
+						env.Dir = filepath.Join(env.Dir, "app/helpers/manual")
+					}
+					res, err := check.Change(context.Background(), env, req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if old {
+						if res.Exit != 0 {
+							t.Errorf("Exit = %d, Out =\n%s\nwant existing helpers directory to remain legacy", res.Exit, res.Out)
+						}
+						if scope == "exclude" || scope == "config" {
+							if len(res.Diags) != 1 || res.Diags[0].Kind != diag.Legacy || res.Diags[0].Path != "app/helpers" {
+								t.Errorf("diagnostics = %+v, want the existing directory listed as legacy", res.Diags)
+							}
+						}
+					} else if res.Exit != 1 || len(res.Diags) != 1 || res.Diags[0].Path != "app/helpers/manual/inside.py" || res.Diags[0].Kind != diag.Finding {
+						t.Errorf("Exit = %d, diagnostics = %+v, Out =\n%s\nwant the new extra directory reported on its in-scope added file", res.Exit, res.Diags, res.Out)
+					}
+				})
+			}
+		}
+	}
+}

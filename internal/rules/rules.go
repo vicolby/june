@@ -171,9 +171,9 @@ type StructureFinding struct {
 // Structure judges every structure rule over the files that exist after a change, given the paths the change added and
 // deleted. All paths are slash-separated and relative to the repository root. checked counts the directories the change
 // touched, over all rules. Findings are sorted by rule, then path.
-func (rs *RuleSet) Structure(files, added, deleted []string) (findings []StructureFinding, checked int) {
+func (rs *RuleSet) Structure(files, added, deleted []string, inScope func(string) bool) (findings []StructureFinding, checked int) {
 	tree := structure.NewTree(files)
-	changes := structure.Changes{Added: added, Deleted: deleted}
+	changes := structure.Changes{Added: added, Deleted: deleted, InScope: inScope}
 	for _, r := range rs.structure {
 		found, n := r.rule.Check(tree, changes)
 		checked += n

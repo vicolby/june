@@ -306,3 +306,50 @@ func TestExtraEntryNewnessUsesItsPreviousKindAndExistence(t *testing.T) {
 		})
 	}
 }
+
+func TestScopeDoesNotChangePreviousEntryMembership(t *testing.T) {
+	r := parse(t, "match: app/\nrequire: [main.py]\nextra: error")
+	for _, tc := range []struct {
+		name                  string
+		files, added, deleted []string
+		want                  string
+	}{
+		{"new directory", []string{"app/main.py", "app/helpers/generated.py", "app/helpers/manual.py"}, []string{"app/helpers/generated.py", "app/helpers/manual.py"}, nil, "app/helpers/manual.py: unexpected app/helpers/"},
+		{"existing directory", []string{"app/main.py", "app/helpers/manual.py"}, []string{"app/helpers/manual.py"}, []string{"app/helpers/generated.py"}, "app/helpers: unexpected app/helpers/ (legacy)"},
+		{"file becomes directory", []string{"app/main.py", "app/helpers/manual.py"}, []string{"app/helpers/manual.py"}, []string{"app/helpers"}, "app/helpers/manual.py: unexpected app/helpers/"},
+		{"directory becomes file", []string{"app/main.py", "app/manual.py"}, []string{"app/manual.py"}, []string{"app/manual.py/generated.py"}, "app/manual.py: unexpected app/manual.py"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, checked := r.Check(structure.NewTree(tc.files), structure.Changes{
+				Added: tc.added, Deleted: tc.deleted,
+				InScope: func(p string) bool { return strings.HasSuffix(p, "/manual.py") },
+			})
+			if got := show(fs); checked != 1 || got != tc.want {
+				t.Errorf("checked = %d, findings = %q, want 1 and %q", checked, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOutOfScopeChangesDoNotActivateOrFailDirectories(t *testing.T) {
+	r := parse(t, "match: app/\nrequire: [main.py]\nextra: error")
+	for _, tc := range []struct {
+		name                  string
+		files, added, deleted []string
+		want                  string
+	}{
+		{"added", []string{"app/main.py", "app/helpers/generated.py"}, []string{"app/helpers/generated.py"}, nil, "app/helpers: unexpected app/helpers/ (legacy)"},
+		{"deleted", []string{"app/helpers/generated.py"}, nil, []string{"app/main.py"}, "app: missing app/main.py (legacy)\napp/helpers: unexpected app/helpers/ (legacy)"},
+		{"renamed", []string{"app/main.py", "app/helpers/generated.py"}, []string{"app/helpers/generated.py"}, []string{"app/helpers/old.py"}, "app/helpers: unexpected app/helpers/ (legacy)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, checked := r.Check(structure.NewTree(tc.files), structure.Changes{
+				Added: tc.added, Deleted: tc.deleted,
+				InScope: func(string) bool { return false },
+			})
+			if got := show(fs); checked != 0 || got != tc.want {
+				t.Errorf("checked = %d, findings = %q, want 0 and %q", checked, got, tc.want)
+			}
+		})
+	}
+}

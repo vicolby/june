@@ -216,7 +216,10 @@ func parseRequire(text string, bound map[string]bool) (requirement, *Error) {
 
 // Changes are the paths a change added or deleted, relative to the repository root. A renamed path is a delete and an add.
 // Paths whose content changed are not changes: structure is about which paths exist.
-type Changes struct{ Added, Deleted []string }
+type Changes struct {
+	Added, Deleted []string
+	InScope        func(string) bool
+}
 
 // Finding is one violation of a rule.
 type Finding struct {
@@ -362,6 +365,9 @@ func index(t *Tree, c Changes) changed {
 	sort.Strings(added)
 	for _, p := range added {
 		addedPaths[p] = true
+		if c.InScope != nil && !c.InScope(p) {
+			continue
+		}
 		walk(p, func(q string) {
 			ch.touched[q] = true
 			if _, seen := ch.firstAdded[q]; !seen {
@@ -370,7 +376,9 @@ func index(t *Tree, c Changes) changed {
 		})
 	}
 	for _, p := range c.Deleted {
-		walk(p, func(q string) { ch.touched[q] = true })
+		if c.InScope == nil || c.InScope(p) {
+			walk(p, func(q string) { ch.touched[q] = true })
+		}
 	}
 	before := slices.Clone(c.Deleted)
 	var retain func(*node, string)
