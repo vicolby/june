@@ -10,7 +10,7 @@
 #   JUNE_OS, JUNE_ARCH     Override the detected platform (linux or darwin, amd64 or arm64).
 #   JUNE_INSTALL_AST_GREP  Set to 1 to also install the tested ast-grep with
 #                          `npm install --global @ast-grep/cli@$ast_grep_version`.
-#   JUNE_VERIFY            See README.md (Install) for release authentication.
+#   JUNE_VERIFY            See docs/reference.md (Install) for release authentication.
 #   JUNE_RELEASES_URL      Release base URL. Default: https://github.com/vicolby/june/releases.
 #
 # Fetch this script from a release asset, as above, and set JUNE_VERSION to the same release, so the script and the

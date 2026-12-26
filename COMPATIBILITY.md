@@ -14,7 +14,7 @@ june is at 0.x. Until 1.0, anything below can change in a minor release, and the
 
 No other code is used for a verdict. Warnings, `--legacy` lines and opt-outs never change the code. A run that cannot give a verdict exits 2 and never 0.
 
-Changed-file read failures follow the [source-encoding contract](README.md#source-encoding).
+Changed-file read failures follow the [source-encoding contract](docs/reference.md#source-encoding).
 
 ## Summary line (Stable)
 
@@ -52,13 +52,13 @@ The repository root is the one path base for everything that affects a verdict o
 
 ## Flags and commands (Stable)
 
-`june`, `june init` (with `--ci github|gitlab`), `june verify`, `june new` and `june --version` and their flags are listed in the [README](README.md#usage). That `june init` exists, writes the layout in [Rules layout](#rules-layout-stable) and takes `--ci` is Stable; the contents of the files it and `june new` write are not. A flag is not renamed or removed, and its meaning does not change, within a major version. New flags and new values of `--format` can be added in a minor release. `june --help` output is for people and can change.
+`june`, `june init` (with `--ci github|gitlab`), `june verify`, `june new` and `june --version` and their flags are listed in the [reference](docs/reference.md#usage). That `june init` exists, writes the layout in [Rules layout](#rules-layout-stable) and takes `--ci` is Stable; the contents of the files it and `june new` write are not. A flag is not renamed or removed, and its meaning does not change, within a major version. New flags and new values of `--format` can be added in a minor release. `june --help` output is for people and can change.
 
 Command namespace:
 
-- The commands are `init`, `verify` and `new`. A first argument starting with a lowercase letter and containing only lowercase letters and dashes that is not one of them is refused with exit 2 and `unknown command X; to check a path named X, write ./X`. Those words are reserved so a new command is a minor release. Paths with a `.` or `/` and positional arguments after flags are interpreted as paths; flags and their values still follow the [usage rules](README.md#usage).
+- The commands are `init`, `verify` and `new`. A first argument starting with a lowercase letter and containing only lowercase letters and dashes that is not one of them is refused with exit 2 and `unknown command X; to check a path named X, write ./X`. Those words are reserved so a new command is a minor release. Paths with a `.` or `/` and positional arguments after flags are interpreted as paths; flags and their values still follow the [usage rules](docs/reference.md#usage).
 - `--base` with `--changed-lines` is refused with exit 2. `--version` with any other argument is refused with exit 2.
-- Both long-flag spellings documented in [Usage](README.md#usage) are Stable.
+- Both long-flag spellings documented in [Usage](docs/reference.md#usage) are Stable.
 - The first line of `june --version` is `june X.Y.Z` (`june dev` for a build without a release version) and is Stable: scripts, the Homebrew formula test and the release checks read it. Any further lines are for people.
 
 ## Environment variables (Stable)
@@ -71,7 +71,7 @@ Read as documented, and stable:
 | `GITLAB_CI`, `CI_MERGE_REQUEST_EVENT_TYPE`, `CI_MERGE_REQUEST_DIFF_BASE_SHA` | Detecting GitLab CI and the merge request base. |
 | `PRE_COMMIT`, `PRE_COMMIT_FROM_REF`, `PRE_COMMIT_TO_REF` | The pre-commit scope. |
 
-The install script reads `JUNE_VERSION`, `JUNE_INSTALL_DIR`, `JUNE_OS`, `JUNE_ARCH`, `JUNE_INSTALL_AST_GREP`, `JUNE_VERIFY` and `JUNE_RELEASES_URL` ([README](README.md#install)). june does not read any other variable of its own. It drops the git variables that change what a diff means (`GIT_DIFF_OPTS`, `GIT_EXTERNAL_DIFF` and the `GIT_*_PATHSPECS` family) before it runs git. How june infers the base from these is covered by the scope order in the [README](README.md#usage); a vendor adding a variable never changes a verdict.
+The install script reads `JUNE_VERSION`, `JUNE_INSTALL_DIR`, `JUNE_OS`, `JUNE_ARCH`, `JUNE_INSTALL_AST_GREP`, `JUNE_VERIFY` and `JUNE_RELEASES_URL` ([reference](docs/reference.md#install)). june does not read any other variable of its own. It drops the git variables that change what a diff means (`GIT_DIFF_OPTS`, `GIT_EXTERNAL_DIFF` and the `GIT_*_PATHSPECS` family) before it runs git. How june infers the base from these is covered by the scope order in the [reference](docs/reference.md#usage); a vendor adding a variable never changes a verdict.
 
 ## Integrations (Stable)
 
@@ -86,13 +86,13 @@ The action, hook and install script are versioned with june, and their other con
 - `.june/rules/*.yml` or `*.yaml`: one ast-grep rule per file directly in the directory, `language: python`, or one [structure rule](#structure-rules-not-stable) (`kind: structure`). The filename need not match the rule id. `--rules DIR` replaces the directory and may repeat.
 - `.june/rules/rule-tests/<id>-test.yml`: one YAML document with the rule's exact `id` and non-empty `valid` and `invalid` lists of source snippets. Examples are checked before any verdict; see [Writing rules](docs/writing-rules.md#anatomy-of-a-rule).
 - `.june/rules/utils/*.yml` or `*.yaml`: shared utility rules, used with `matches`.
-- `.june/config.yml`: optional `rules`, `base` and `exclude` defaults, resolved from the repository root, following the [config file](README.md#config-file) and the [exclusion contract](README.md#excluding-paths). Unknown keys are refused, and so is `.june/config.yaml`: the file is only ever `config.yml`, and the refusal says to rename it. `june init [--ci github|gitlab]` writes the starter layout and one CI snippet, create-only; see [Setting up](README.md#setting-up). Positional paths (`june [paths]`) narrow a check to files and directories relative to the working directory, spelled as the repository spells them.
+- `.june/config.yml`: optional `rules`, `base` and `exclude` defaults, resolved from the repository root, following the [config file](docs/reference.md#config-file) and the [exclusion contract](docs/reference.md#excluding-paths). Unknown keys are refused, and so is `.june/config.yaml`: the file is only ever `config.yml`, and the refusal says to rename it. `june init [--ci github|gitlab]` writes the starter layout and one CI snippet, create-only; see [Setting up](docs/reference.md#setting-up). Positional paths (`june [paths]`) narrow a check to files and directories relative to the working directory, spelled as the repository spells them.
 
 The supported rule keys (`usedKeys`) and example fields (`exampleDoc`) are defined in [internal/rules/rules.go](internal/rules/rules.go). Their names and meanings are stable. Every rule other than a utility rule must set `severity` to `error` (fails the check) or `warning` (reports only); a missing value, `info`, `hint`, `off` or any other value is refused at load and verify time, naming the rule. Rule keys june does not use are refused by name; support for additional keys can be added in a minor release. With the same ast-grep version, a rule set that verifies keeps verifying within a major version.
 
 ## Structure rules (not Stable)
 
-A rule file with `kind: structure` is judged by june itself over the file tree; its keys, examples and behavior are described in the [README](README.md#structure-rules). This kind is new and is not Stable: its schema (`match`, `ignores`, `require`, `allow`, `extra`), the `path:added` and `path:deleted` lines of `--changed-lines`, and the wording of its findings can change in any release before 1.0, and the release notes name the change. What already holds, because it is the contract of every rule:
+A rule file with `kind: structure` is judged by june itself over the file tree; its keys, examples and behavior are described in the [reference](docs/reference.md#structure-rules). This kind is new and is not Stable: its schema (`match`, `ignores`, `require`, `allow`, `extra`), the `path:added` and `path:deleted` lines of `--changed-lines`, and the wording of its findings can change in any release before 1.0, and the release notes name the change. What already holds, because it is the contract of every rule:
 
 - `id`, `severity`, `message`, `note` and `url` mean what they mean for an ast-grep rule, and the id namespace is shared.
 - A finding is a `finding` in JSON with `rule` and a `file` that is the path of a directory (the matched directory when a required path is missing) or of an added path; `line` and `column` are `1`. It is an annotation, a SARIF result and a GitLab Code Quality entry like any finding, and its fingerprint hashes the repository-root path, the rule id and the text a person wrote: the rule's message and the missing or unexpected path. It does not hash june's own words.
@@ -101,15 +101,15 @@ A rule file with `kind: structure` is judged by june itself over the file tree; 
 
 ## Rule ids (Stable)
 
-A rule id is the contract between a rule file, its sidecar, an opt-out comment, a finding and a report. june never renames one and never reuses one for a different meaning. Ids must be unique ignoring case. The reserved namespace follows the [README](README.md#rules). june's own codes are `june/encoding`, `june/parse` and `june/opt-out`; they are Stable and appear wherever a rule id does (`rule` in JSON, `check_name` in GitLab, `ruleId` in SARIF, the annotation `title` in GitHub). New codes may be added in that namespace in a minor release. The `june new` id syntax is documented in [Writing rules](docs/writing-rules.md#scaffold). Ids in your rules directory are yours: renaming one breaks the opt-outs and the report fingerprints that name it, so retire an id instead of reusing it.
+A rule id is the contract between a rule file, its sidecar, an opt-out comment, a finding and a report. june never renames one and never reuses one for a different meaning. Ids must be unique ignoring case. The reserved namespace follows the [reference](docs/reference.md#rules). june's own codes are `june/encoding`, `june/parse` and `june/opt-out`; they are Stable and appear wherever a rule id does (`rule` in JSON, `check_name` in GitLab, `ruleId` in SARIF, the annotation `title` in GitHub). New codes may be added in that namespace in a minor release. The `june new` id syntax is documented in [Writing rules](docs/writing-rules.md#scaffold). Ids in your rules directory are yours: renaming one breaks the opt-outs and the report fingerprints that name it, so retire an id instead of reusing it.
 
 ## Opt-outs (Stable)
 
-The opt-out syntax, suppression limits and malformed-comment behavior documented in the [README](README.md#opt-outs) are stable.
+The opt-out syntax, suppression limits and malformed-comment behavior documented in the [reference](docs/reference.md#opt-outs) are stable.
 
 ## Tool versions
 
-Required tools and ast-grep version validation are documented in the [README](README.md#install); the floor is defined by `MinVersion` in `internal/rules/version.go`, and the tested version by `.ast-grep-version`. Each release names the ast-grep version it was tested with, and CI runs the suite against the floor and the newest release every week. Raising the floor is a minor release before 1.0 and a major release after. A new ast-grep release that changes what a rule matches is not a june change; the pin in `.ast-grep-version` is where june moves to it.
+Required tools and ast-grep version validation are documented in the [reference](docs/reference.md#install); the floor is defined by `MinVersion` in `internal/rules/version.go`, and the tested version by `.ast-grep-version`. Each release names the ast-grep version it was tested with, and CI runs the suite against the floor and the newest release every week. Raising the floor is a minor release before 1.0 and a major release after. A new ast-grep release that changes what a rule matches is not a june change; the pin in `.ast-grep-version` is where june moves to it.
 
 ## What 1.0 freezes
 
