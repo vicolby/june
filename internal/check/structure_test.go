@@ -509,6 +509,9 @@ func TestStructurePreservesSparseRequiredFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, against(t, env, "main"), 0, "")
+	for _, dir := range []string{env.Dir, filepath.Join(env.Dir, "app")} {
+		expect(t, change(t, check.Env{Dir: dir}, "app/orders/models.py:added\n"), 0, "")
+	}
 	after, err := os.ReadFile(indexPath)
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("structure check changed the sparse index: %v", err)
@@ -605,6 +608,90 @@ func TestStructureScopePreservesDirectoryHistory(t *testing.T) {
 						}
 					} else if res.Exit != 1 || len(res.Diags) != 1 || res.Diags[0].Path != "app/helpers/manual/inside.py" || res.Diags[0].Kind != diag.Finding {
 						t.Errorf("Exit = %d, diagnostics = %+v, Out =\n%s\nwant the new extra directory reported on its in-scope added file", res.Exit, res.Diags, res.Out)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestStructureSuppliedListUsesCurrentEntryKinds(t *testing.T) {
+	for _, replacement := range []string{"file-to-directory", "file-to-empty-directory", "directory-to-file", "deleted-file", "file", "directory", "symlink"} {
+		for _, state := range []string{"unstaged", "staged", "assumed"} {
+			if state == "assumed" && replacement != "file-to-directory" && replacement != "deleted-file" {
+				continue
+			}
+			for _, subdir := range []bool{false, true} {
+				name := replacement + "/" + state + "/root"
+				if subdir {
+					name = replacement + "/" + state + "/subdirectory"
+				}
+				t.Run(name, func(t *testing.T) {
+					required := "config"
+					original := "app/config"
+					if replacement == "directory-to-file" || replacement == "directory" {
+						required += "/"
+						original += "/settings.yml"
+					}
+					env := repo(t, map[string]string{
+						original:                                "settings\n",
+						".june/rules/ENTRY.yml":                 "id: ENTRY\nkind: structure\nseverity: error\nmessage: 'Fix: restore the required entry'\nmatch: app/\nrequire: [" + required + "]\n",
+						".june/rules/rule-tests/ENTRY-test.yml": "id: ENTRY\nvalid: [[" + original + "]]\ninvalid: [[app/keep.txt]]\n",
+					})
+					if state == "assumed" {
+						git(t, env.Dir, "update-index", "--assume-unchanged", original)
+					}
+					list := "app/changed.txt:added\n"
+					write(t, filepath.Join(env.Dir, "app/changed.txt"), "change\n")
+					wantExit := 0
+					switch replacement {
+					case "file-to-directory", "file-to-empty-directory":
+						remove(t, env, original)
+						if replacement == "file-to-directory" {
+							write(t, filepath.Join(env.Dir, "app/config/settings.yml"), "settings\n")
+							list += "app/config/settings.yml:added\n"
+						} else if err := os.Mkdir(filepath.Join(env.Dir, "app/config"), 0o755); err != nil {
+							t.Fatal(err)
+						}
+						list += "app/config:deleted\n"
+						wantExit = 1
+					case "directory-to-file":
+						remove(t, env, original)
+						remove(t, env, "app/config")
+						write(t, filepath.Join(env.Dir, "app/config"), "settings\n")
+						list += "app/config/settings.yml:deleted\napp/config:added\n"
+						wantExit = 1
+					case "deleted-file":
+						remove(t, env, original)
+						list += "app/config:deleted\n"
+						wantExit = 1
+					case "symlink":
+						remove(t, env, original)
+						if err := os.Symlink("missing-target", filepath.Join(env.Dir, original)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if state == "staged" {
+						git(t, env.Dir, "add", "-A")
+					}
+					indexPath := filepath.Join(env.Dir, ".git/index")
+					before, err := os.ReadFile(indexPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if subdir {
+						env.Dir = filepath.Join(env.Dir, "app")
+					}
+					res := change(t, env, list)
+					if res.Exit != wantExit {
+						t.Fatalf("Exit = %d, Out =\n%s\nwant %d for actual worktree entry kind", res.Exit, res.Out, wantExit)
+					}
+					if wantExit == 1 && (len(res.Diags) != 1 || res.Diags[0].Path != "app" || res.Diags[0].Msg != "missing app/"+required+". Fix: restore the required entry") {
+						t.Errorf("diagnostics = %+v, want only the missing required entry", res.Diags)
+					}
+					after, err := os.ReadFile(indexPath)
+					if err != nil || string(before) != string(after) {
+						t.Fatalf("supplied-list check changed the caller's index: %v", err)
 					}
 				})
 			}

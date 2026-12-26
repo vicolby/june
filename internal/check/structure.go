@@ -2,11 +2,14 @@ package check
 
 import (
 	"context"
+	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/vicolby/june/internal/diag"
 	"github.com/vicolby/june/internal/rules"
@@ -162,21 +165,27 @@ func worktreeFiles(ctx context.Context, env Env, proj project) ([]string, *strin
 		}
 		return refuse("git could not list the files of the tree (" + gitCause(err) + "). Fix: run git ls-files to see why")
 	}
-	listed, err := git(ctx, env, "", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--full-name", "--", ":/")
+	listed, err := git(ctx, env, "", "ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--full-name", "--", ":/")
 	if err != nil {
 		return fail(err)
-	}
-	missing, err := git(ctx, env, "", "ls-files", "-z", "--deleted", "--full-name", "--", ":/")
-	if err != nil {
-		return fail(err)
-	}
-	gone := map[string]bool{}
-	for _, p := range splitNUL(missing) {
-		gone[p] = true
 	}
 	var files []string
-	for _, p := range splitNUL(listed) {
-		if !gone[p] {
+	for _, record := range splitNUL(listed) {
+		p := record[2:]
+		info, err := os.Lstat(filepath.Join(proj.dir, filepath.FromSlash(p)))
+		if errors.Is(err, fs.ErrNotExist) {
+			if record[0] == 'S' {
+				files = append(files, p)
+			}
+			continue
+		}
+		if errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		if err != nil {
+			return fail(err)
+		}
+		if !info.IsDir() {
 			files = append(files, p)
 		}
 	}
