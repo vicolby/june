@@ -72,7 +72,7 @@ brews:
       token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     directory: Formula
     homepage: https://github.com/vicolby/june
-    description: Deterministic enforcement of code-guideline rules on the lines a change touches
+    description: Deterministic enforcement of your team's guideline rules on the code and files a change touches
     license: MIT
     dependencies:
       - name: ast-grep

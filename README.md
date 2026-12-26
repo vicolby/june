@@ -3,7 +3,7 @@
 [![ci](https://github.com/vicolby/june/actions/workflows/ci.yml/badge.svg)](https://github.com/vicolby/june/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/vicolby/june)](https://github.com/vicolby/june/releases)
 
-**Deterministic enforcement of code-guideline rules on the lines a change touches.**
+**Deterministic enforcement of your team's guideline rules on the code and files a change touches.**
 
 ## Motivation
 
@@ -11,12 +11,13 @@ Guidelines written as prose get skimmed, argued over and forgotten. june turns t
 
 ## Features
 
+- **Code rules.** [ast-grep](https://ast-grep.github.io) patterns on the code, judged on the lines a change touches.
+- **Structure rules.** Required, allowed and unexpected files and folders, judged when a change adds, renames or deletes a path under them.
 - **Only touched lines fail.** Old violations never fail a build: no cleanup, no baseline file.
-- **Your own rules.** Your team's guidelines as [ast-grep](https://ast-grep.github.io) rules in YAML.
+- **Your own rules.** Your team's guidelines as YAML rule files.
 - **Rules are verified.** A rule whose passing and failing examples misbehave is refused.
 - **Same verdict everywhere.** No network, no model: the same input gives the same result locally, in GitHub Actions and in GitLab CI.
 - **Fixable by an AI agent.** Each finding carries a message that says what to do.
-- **Structure rules.** Judge which files and folders exist, not only what the code says.
 - **Opt-outs stay visible.** A line opts out of one rule with a written reason, and reviewers see it.
 - **Many output formats.** `text`, `json`, `sarif`, `github` and `gitlab`.
 
@@ -42,6 +43,27 @@ valid:
 invalid:
   - print("ready")
   - print("ready", flush=True)
+```
+
+A structure rule judges which files and folders exist:
+
+```yaml
+# .june/rules/LAYOUT01.yml
+id: LAYOUT01
+kind: structure
+severity: error
+message: "A module holds routes.py, schemas.py, service.py and tests/<module>/. Fix: add the missing entry."
+match: app/{module}/
+require: [routes.py, schemas.py, service.py, "/tests/{module}/"]
+```
+
+```yaml
+# .june/rules/rule-tests/LAYOUT01-test.yml
+id: LAYOUT01
+valid:
+  - [app/orders/routes.py, app/orders/schemas.py, app/orders/service.py, tests/orders/test_service.py]
+invalid:
+  - [app/orders/routes.py, app/orders/schemas.py, tests/orders/test_service.py]
 ```
 
 See [Writing rules](docs/writing-rules.md).

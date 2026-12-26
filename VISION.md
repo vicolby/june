@@ -1,8 +1,8 @@
 # Vision
 
-june exists so that code-guideline rules a tool can decide are decided by a tool, never by an LLM's judgment.
+june exists so that guideline rules a tool can decide are decided by a tool, never by an LLM's judgment.
 It serves teams whose AI agents write code against shared guideline skills, and it turns each checkable rule into a deterministic CI and pre-commit failure that an agent fixes the way it fixes a ruff or mypy error.
-It owns deterministic enforcement of guideline rules on the lines a change touches.
+It owns deterministic enforcement of guideline rules on the code and files a change touches.
 
 ## The skill holds only what a tool cannot check
 Every rule that can be decided from a single file's syntax tree belongs in june, and the skill keeps only judgment, taste, and design guidance.
