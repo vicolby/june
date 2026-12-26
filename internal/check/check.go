@@ -1,4 +1,4 @@
-// Package check decides one change: which lines are touched, which findings land on them, and the exit code.
+// Package check decides one change: which lines and paths changed, which findings count, and the exit code.
 package check
 
 import (
@@ -21,8 +21,8 @@ const defaultRules = ".june/rules"
 
 // june's own diagnostic codes. They sit in the namespace the rules package keeps from rule ids, so a user's rule can never share one.
 const (
-	codeEncoding = "june/encoding" // a file was not scanned because it is not readable as text
-	codeParse    = "june/parse"    // a touched line sits in a syntax error, so rules saw less than it seems
+	codeEncoding = "june/encoding" // a file was left out of the scan
+	codeParse    = "june/parse"    // a syntax error limits coverage of touched lines or the expanded import scan
 	codeOptOut   = "june/opt-out"  // an opt-out comment is malformed and suppresses nothing
 	codeImports  = "june/imports"  // import statements resolved to nothing because a root is missing or wrong
 )
@@ -39,7 +39,7 @@ type Request struct {
 	// Base is a git ref; the touched lines are those changed since its merge base with HEAD,
 	// worktree changes and untracked files included. It is exclusive with Changed: Change refuses the pair.
 	Base string
-	// Changed is the supplied touched-line list, one "path:7" or "path:7-12" per line.
+	// Changed is the supplied change list, one "path:7", "path:7-12", "path:added" or "path:deleted" per line.
 	Changed io.Reader
 	// Rules lists the rules directories, merged into one set; empty means the rules of .june/config.yml, else .june/rules.
 	// Default directories resolve from the repository root, or the working directory outside git.
@@ -53,7 +53,7 @@ type Request struct {
 	// Paths narrows the check to these files and directories, relative to the working directory; empty means everything.
 	// An absolute path, a path that does not exist, or a path outside the working directory is a refusal.
 	Paths []string
-	// Legacy also lists rule matches on untouched lines of the checked files, as information only.
+	// Legacy also lists violations outside the change's judgment scope as information only.
 	// They never change Exit; off by default.
 	Legacy bool
 	// IgnoreSpace treats a line whose only change is whitespace (git diff -w semantics) as untouched.
@@ -151,17 +151,9 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	}
 	var imported rules.ImportsScan
 	if rs.HasImports() {
-		imported, err = rs.Imports(ctx, rules.ImportsRequest{Root: root, At: proj.prefix, Files: files, Tree: tree.files, Roots: proj.importRoots()})
-		if err != nil {
-			var unreadable *rules.ReadError
-			if errors.As(err, &unreadable) {
-				err = refusef("changed file %s cannot be read. Fix: check its permissions", unreadable.File)
-			} else {
-				err = refusef("ast-grep failed while reading imports (%v). Fix: run ast-grep scan on the changed files to see why", err)
-			}
+		if imported, err = judgeImports(ctx, env, rs, proj, skip, tree, sc, files, root, post, &scanned); err != nil {
 			return out.settle(ctx, err)
 		}
-		scanned.Matches = mergeMatches(scanned.Matches, imported.Matches)
 	}
 
 	v := adjudicate(judgment{

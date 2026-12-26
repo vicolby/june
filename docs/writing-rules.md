@@ -148,7 +148,7 @@ invalid:
 - `ignores` spares an importer or a target (`ignores: [tests/**, app/main.py]`), and `skip: [type_checking, function_local, conditional]` leaves out the imports that do not run when the module is imported.
 - The examples resolve with the repository root as the only root. For a project whose packages live under `src/`, the example paths start with `src/` and an absolute import spells it too (`from src.app.orders import routes`); the real check uses `roots: [src]` from `.june/config.yml`.
 - A module's public API is the boundary form: `match` names the unit directory and `public` the entries, relative to it, that code outside the unit may import. `API01` below says "import another module only through its package or `service.py`". Imports inside one unit instance are never judged, and sibling modules count as outside each other.
-- A finding is one per statement, on its first line, so `# june: ignore[LAYER01] reason` goes on that line. A rule is never applied to an untouched line: an old violation needs no cleanup.
+- The rule needs no special keys for path changes. Finding scope, moved importers, retargeted imports and `--changed-lines` entries follow the [import rules contract](reference.md#import-rules); suppression follows the [opt-out contract](reference.md#opt-outs).
 
 ```yaml
 # .june/rules/API01.yml

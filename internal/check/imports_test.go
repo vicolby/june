@@ -198,15 +198,6 @@ func TestAWarningRuleReportsWithoutFailing(t *testing.T) {
 	}
 }
 
-func TestAMovedFileKeepsItsUntouchedImportsQuiet(t *testing.T) {
-	t.Parallel()
-	// The known gap of this slice: a rename touches no line, so the imports it makes core's are not judged.
-	env := layered(t, map[string]string{"app/orders/helpers.py": "from app.orders.models import x\n"})
-	git(t, env.Dir, "mv", "app/orders/helpers.py", "app/core/helpers.py")
-	commit(t, env)
-	expect(t, against(t, env, "main"), 0, "")
-}
-
 func TestANewFileJudgesEveryStatement(t *testing.T) {
 	t.Parallel()
 	env := layered(t, nil)

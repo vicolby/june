@@ -214,6 +214,9 @@ type Match struct {
 	Note, URL string
 	// Authored is the part of Msg that people wrote, which a fingerprint hashes. It is empty when that is all of Msg.
 	Authored string
+	// Created is true for an imports match with an edge that the change created by adding, renaming or deleting a .py path.
+	// It counts although its line is untouched.
+	Created bool
 }
 
 // Scanned is what a scan of files found.
@@ -222,7 +225,7 @@ type Scanned struct {
 	OptOuts []OptOut
 	// ParseErrors lists the line spans where the parser recovered from a syntax error, sorted by file path and starting line.
 	ParseErrors []ParseError
-	// Skipped lists the files that could not be read as text and so were not scanned, in the order given.
+	// Skipped lists the files left out of the scan, in the order given.
 	Skipped []Skipped
 }
 
@@ -257,12 +260,29 @@ func reservedFault(id string) *Fault {
 // parseErrorID names the built-in rule that finds syntax errors. It is in the reserved namespace, so a user rule cannot take it.
 const parseErrorID = "june-parse-error"
 
-const parseErrorRule = "id: " + parseErrorID + "\nlanguage: python\nseverity: hint\nmessage: syntax error\nrule:\n  kind: ERROR\n"
+// A missing parameter token can be recovered as a zero-width child instead of
+// an ERROR node, so those parameter lists also limit syntax coverage.
+const parseErrorRule = "id: " + parseErrorID + `
+language: python
+severity: hint
+message: syntax error
+rule:
+  any:
+    - kind: ERROR
+    - kind: parameters
+      has:
+        regex: '^$'
+      not:
+        inside:
+          kind: ERROR
+          stopBy: end
+`
 
-// Skipped is a Python file Scan left out. File is the path as given to Scan and Reason says why, without the path.
+// Skipped is a Python file Scan or Imports left out. File is the path as given to the scan and Reason says why, without the path.
 type Skipped struct {
 	File   string
 	Reason string
+	Fix    string
 }
 
 // OptOut is one inline opt-out comment, including malformed attempts. Line and Col are one-based.

@@ -19,6 +19,8 @@ type scope struct {
 	notPresent int
 	files      []string
 	paths      pathChanges
+	// image is the range of a staged or ref run, whose files are read from the index or the to-ref and not the worktree.
+	image *gitRange
 }
 
 // gitRange is the change a git run judged: the base, the merge base, and whether the other side is the index or a commit
@@ -102,6 +104,9 @@ func gitTouched(ctx context.Context, env Env, proj project, choice baseChoice, o
 		return nil, scope{}, err
 	}
 	sc := scope{base: rng.base, source: choice.source, notRegular: view.notRegular + kept.notRegular, notPresent: kept.notPresent}
+	if !rng.local() {
+		sc.image = &rng
+	}
 	if opts.snapshot {
 		if sc.files, sc.paths, err = gitStructure(ctx, view.env, rng); err != nil {
 			return nil, scope{}, err

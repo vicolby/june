@@ -10,12 +10,13 @@ A rule is never maintained twice, once as prose and once as code.
 The check never reads guideline prose and never judges what a rule means.
 A rule that needs the import graph or the contents of more than one file stays in the skill or in the tool built for it, with two cross-file exceptions that june judges itself.
 A rule about which files and folders exist: ast-grep cannot see it, so june evaluates it itself over the file tree, as a structure rule.
-A rule about which file may import which: ast-grep cannot say where an import points, so june extracts import statements with ast-grep, resolves them against the repository file tree itself, and judges only the edges on touched statement lines, as an import rule.
+A rule about which file may import which: ast-grep cannot say where an import points, so june extracts import statements with ast-grep, resolves them against the repository file tree itself, and judges every edge the change creates, even when the changed path rather than the line created it, as an import rule.
 
 ## Existing code never excuses a new violation
 Agents imitate the code in front of them, so legacy violations teach new ones.
 For code rules, june fails exactly the lines a change adds or edits, never the enclosing function or file, and no ast-grep rule widens that scope.
 A structure rule has no lines: it judges a directory only when the change adds, renames or deletes a path under it, so an old violation in a directory the change left alone never fails.
+An import rule judges every edge the change creates, including edges created by path changes on untouched lines; the detailed scope follows the [import rules contract](docs/reference.md#import-rules). An edge the change did not create is an old violation.
 An old violation on an untouched line never fails a build.
 A touched line that violates a rule always fails, however many neighbors do the same.
 That strictness is the default, and a whitespace-only edit counts as a touch.
@@ -52,4 +53,4 @@ june finds the touched lines itself from git against the target branch, and also
 Reporting per-guideline coverage belongs to a later version.
 
 A change aligns when it makes a tool-decidable rule more exact, easier for an agent to act on, or cheaper to adopt on legacy code.
-A change should be resisted when it puts a model call on the check path, fails lines the change did not touch, rewrites code on the agent's behalf, or adds a second rule engine or a rule registry.
+A change should be resisted when it puts a model call on the check path, widens judgment beyond the change's lines, structure and import edges, rewrites code on the agent's behalf, or adds a second rule engine or a rule registry.

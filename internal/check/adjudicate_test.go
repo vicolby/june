@@ -289,9 +289,9 @@ func TestSummaryFor(t *testing.T) {
 		{"no python files because all were excluded", counts{excluded: 1},
 			"june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; 1 file excluded"},
 		{"unreadable", counts{scanned: 1, unreadable: 1},
-			"june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; 1 file skipped, not readable as text"},
+			"june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; 1 file skipped, could not be read"},
 		{"unreadable plural", counts{scanned: 2, unreadable: 2},
-			"june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; 2 files skipped, not readable as text"},
+			"june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; 2 files skipped, could not be read"},
 		{"not regular", counts{scanned: 1, notRegular: 1},
 			"june: 0 errors, 0 warnings, 0 opt-outs; checked 0 files, 0 changed lines; 1 changed .py path skipped, not regular files (symlink or submodule)"},
 		{"not present", counts{scanned: 1, notPresent: 2},
@@ -312,7 +312,7 @@ func TestSummaryFor(t *testing.T) {
 			errs: 1, warns: 2, optOuts: 3, files: 4, lines: 5, scanned: 6, unreadable: 1, notRegular: 2, notPresent: 3,
 			structureDirs: 2, excluded: 1, legacy: 7, base: "abc123", source: sourceMerge,
 		},
-			"june: 1 error, 2 warnings, 3 opt-outs; checked 4 files, 5 changed lines; 1 file skipped, not readable as text; " +
+			"june: 1 error, 2 warnings, 3 opt-outs; checked 4 files, 5 changed lines; 1 file skipped, could not be read; " +
 				"2 changed .py paths skipped, not regular files (symlink or submodule); 3 changed .py paths skipped, absent from sparse checkout; " +
 				"structure: 2 directories checked; base abc123 (" + sourceMerge.String() + "); 1 file excluded; 7 legacy violations listed"},
 	}

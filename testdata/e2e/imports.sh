@@ -3,8 +3,9 @@
 #
 #   imports.sh   verify the rules, then judge changes against main: a service that imports its routes fails in
 #                every spelling, core that imports a module fails, an old violation on an untouched line does not
-#                (--legacy lists it), an opt-out suppresses one finding, and a rename of a file leaves its untouched
-#                imports alone. A module's public API (API01) lets other code import only its package and
+#                (--legacy lists it), an opt-out suppresses one finding, and a rename of a file judges all of its
+#                imports under the new path, as does an added or deleted file that retargets an import nobody touched.
+#                A module's public API (API01) lets other code import only its package and
 #                service.py, treats sibling modules as outside each other and spares tests, main and core.
 #                A src layout needs roots, and a root that is wrong is a notice, never a failure.
 #
@@ -110,7 +111,7 @@ jq -e '
 	$f[0].line == 1 and $f[0].column == 1 and ($f[0].message | startswith("imports app/orders/routes.py. "))
 ' "$out" > /dev/null || fail "the JSON report is wrong"
 
-# A rename touches no line, so the imports a moved file brings are not judged: the known gap of this release.
+# A rename touches no line, yet the imports a moved file brings are judged under its new path: core may import only core.
 git -C "$dir" checkout -q -f -b move main
 printf 'from app.orders.models import Model\n' > "$dir/app/legacy/helpers.py"
 git -C "$dir" add -A
@@ -118,6 +119,52 @@ git -C "$dir" commit -q -m helpers
 git -C "$dir" branch -f main HEAD
 git -C "$dir" mv app/legacy/helpers.py app/core/helpers.py
 git -C "$dir" commit -q -m move
+expect_exit 1 --base main
+grep -q '^app/core/helpers.py:1:1: LAYER02 imports app/orders/models.py\. app/core must not depend on a module\.' "$out" || fail "the moved file was not judged under its new path"
+grep -q 'imports: 1 statement checked' "$out" || fail "the summary did not count the statement of the moved file"
+grep -q 'no changed Python files' "$out" && fail "the summary said that nothing changed"
+# A list that cannot say a path came or went judges the touched lines only; with the two entries it finds the moved file.
+status=0
+(cd "$dir" && printf '' | "$june" --changed-lines -) > "$out" 2>&1 || status=$?
+[ "$status" = 0 ] || fail "an empty list failed"
+status=0
+(cd "$dir" && printf 'app/core/helpers.py:added\napp/legacy/helpers.py:deleted\n' | "$june" --changed-lines -) > "$out" 2>&1 || status=$?
+cat "$out"
+[ "$status" = 1 ] || fail "the list with added and deleted entries did not judge the moved file"
+grep -q '^app/core/helpers.py:1:1: LAYER02 imports app/orders/models.py\.' "$out" || fail "the list did not report the moved file"
+# Moving the file out of core again creates no violation.
+git -C "$dir" branch -f main HEAD
+git -C "$dir" mv app/core/helpers.py app/orders/helpers.py
+git -C "$dir" commit -q -m "move out"
+expect_exit 0 --base main
+grep -q LAYER02 "$out" && fail "a move out of core created a violation"
+
+# Adding a file retargets an import nobody touched: from app.billing import routes is the package until routes.py exists.
+git -C "$dir" checkout -q -f -b retarget main
+mkdir -p "$dir/app/billing"
+: > "$dir/app/billing/__init__.py"
+printf 'router = object()\n' > "$dir/app/billing/models.py"
+printf 'from app.billing import routes\n' > "$dir/app/billing/service.py"
+git -C "$dir" add -A
+git -C "$dir" commit -q -m billing
+git -C "$dir" branch -f main HEAD
+printf 'router = object()\n' > "$dir/app/billing/routes.py"
+git -C "$dir" add -A
+git -C "$dir" commit -q -m routes
+expect_exit 1 --base main
+grep -q '^app/billing/service.py:1:1: LAYER01 imports app/billing/routes.py\. A service must not import its routes\.' "$out" || fail "the retargeted import was not reported"
+# An unrelated new file leaves every import where it was.
+git -C "$dir" checkout -q -f -b unrelated main
+printf 'x = 1\n' > "$dir/app/billing/schemas.py"
+git -C "$dir" add -A
+git -C "$dir" commit -q -m schemas
+expect_exit 0 --base main
+grep -q LAYER01 "$out" && fail "an unrelated file created an edge"
+# Deleting the file retargets the import back to the package, which is not routes.py: nothing is created.
+git -C "$dir" checkout -q -f -b deleted retarget
+git -C "$dir" branch -f main HEAD
+git -C "$dir" rm -q app/billing/routes.py
+git -C "$dir" commit -q -m "drop routes"
 expect_exit 0 --base main
 
 # A module's public API: other code imports its package and service.py, nothing else.

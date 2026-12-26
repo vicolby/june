@@ -49,13 +49,13 @@ type counts struct {
 	files, lines int
 	// scanned counts the changed Python files given to the scan, including unreadable ones.
 	scanned int
-	// unreadable counts the files that could not be read as text.
+	// unreadable counts the files that were skipped because they could not be read as text, or at all.
 	unreadable int
 	// notRegular and notPresent count changed .py paths left out because they are not regular files or are absent from a sparse checkout.
 	notRegular, notPresent int
 	// structureDirs counts the directories the structure rules checked.
 	structureDirs int
-	// importStatements counts the import statements on touched lines that the imports rules judged.
+	// importStatements counts the import statements that the imports rules judged on touched lines, and those with an edge the change created by a path.
 	importStatements int
 	// excluded counts the files the exclude list kept out.
 	excluded int
@@ -92,7 +92,7 @@ func adjudicate(j judgment) verdict {
 	v.parseNotices(j)
 	v.importNotices(j)
 	v.coverage(j, unreadable)
-	if j.pullRequest && v.counts.lines == 0 {
+	if j.pullRequest && v.counts.lines == 0 && v.counts.importStatements == 0 {
 		v.emptyPullRequest = true
 		v.counts.warns++
 		v.diags = append(v.diags, diag.Diagnostic{Kind: diag.Notice, Sev: diag.Warning,
@@ -110,14 +110,14 @@ func (v *verdict) unreadableFiles(skipped []rules.Skipped) map[string]bool {
 		out[s.File] = true
 		v.counts.warns++
 		v.diags = append(v.diags, diag.Diagnostic{File: s.File, Line: 1, Col: 1, Code: codeEncoding, Sev: diag.Warning, Kind: diag.Notice,
-			Msg: "file not scanned: " + s.Reason + ". Fix: add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8"})
+			Msg: "file not scanned: " + s.Reason + ". Fix: " + cmp.Or(s.Fix, "add a PEP 263 coding declaration for a supported encoding, or save it as UTF-8")})
 	}
 	return out
 }
 
 // optOuts reports each opt-out on a touched line and decides which sites it suppresses.
 // An opt-out covers a line with exactly one match of its rule. optedOut holds the sites it suppresses on touched lines;
-// legacyOptedOut holds those on untouched lines, where a valid opt-out hides the legacy match silently.
+// legacyOptedOut holds those on untouched lines, where a valid opt-out silently suppresses legacy and path-created matches.
 func (v *verdict) optOuts(j judgment) (optedOut, legacyOptedOut map[site]bool) {
 	found := map[site]int{} // matches per line and rule
 	for _, m := range j.scanned.Matches {
@@ -155,18 +155,21 @@ func (v *verdict) optOuts(j judgment) (optedOut, legacyOptedOut map[site]bool) {
 	return optedOut, legacyOptedOut
 }
 
-// matches turns each rule match into a finding on a touched line, a legacy listing on an untouched one, or nothing when an opt-out covers it.
+// matches turns each rule match into a finding on a touched line or when the change created its edge by a path, a legacy
+// listing on an untouched one, or nothing when an opt-out covers it.
 func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 	for _, m := range j.scanned.Matches {
 		s := site{m.File, m.Line, m.Rule}
-		if !j.touched.has(m.File, m.Line) {
-			if j.legacy && !legacyOptedOut[s] {
+		untouched := !j.touched.has(m.File, m.Line)
+		if untouched && !m.Created {
+			if j.legacy && slices.Contains(j.files, m.File) && !legacyOptedOut[s] {
 				v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg, Authored: m.Msg})
 				v.counts.legacy++
 			}
 			continue
 		}
-		if optedOut[s] {
+		// An edge the change created by a path counts on its untouched line, where only an opt-out that is already there excuses it.
+		if optedOut[s] || untouched && legacyOptedOut[s] {
 			continue
 		}
 		sev := diag.Warning
@@ -181,32 +184,47 @@ func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 	}
 }
 
-// parseNotices warns once per file whose touched line sits inside a syntax error: it was judged on whatever the parser recovered.
+// parseNotices warns once per file whose touched line sits inside a syntax error, or whose imports were checked for path-caused edges.
 func (v *verdict) parseNotices(j judgment) {
 	warned := map[string]bool{}
 	for _, pe := range j.scanned.ParseErrors {
 		line, ok := j.touched.firstIn(pe.File, pe.From, pe.To)
+		msg := "a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again"
+		if !ok && slices.Contains(j.imports.Expanded, pe.File) {
+			line, ok = pe.From, true
+			msg = "file contains a syntax error, so imports may have been missed. Fix: fix the syntax error and run june again"
+		}
 		if !ok || warned[pe.File] {
 			continue
 		}
 		warned[pe.File] = true
 		v.counts.warns++
 		v.diags = append(v.diags, diag.Diagnostic{File: pe.File, Line: line, Col: 1, Code: codeParse, Sev: diag.Warning, Kind: diag.Notice,
-			Msg: "a touched line is inside a syntax error, so rules may have checked less than they appear to. Fix: fix the syntax error and run june again"})
+			Msg: msg})
 	}
 }
 
-// importNotices counts the touched import statements the imports rules judged and says when a root probably hides edges:
+// importNotices counts judged statements on touched lines or with path-created edges and says when a root probably hides edges:
 // a configured root that holds no file, and imports that would resolve under a directory that is not a root. They are warnings
 // and never change the exit, since an edge june cannot see only costs a finding. Each is placed on the first statement it concerns.
 func (v *verdict) importNotices(j judgment) {
 	var first *rules.Position
+	created := map[rules.Position]int{}
+	for _, p := range j.imports.Created {
+		created[p]++
+	}
 	for _, p := range j.imports.Judged {
-		if j.touched.has(p.File, p.Line) {
+		if created[p] > 0 || j.touched.has(p.File, p.Line) {
+			if created[p] > 0 {
+				created[p]--
+			}
 			v.counts.importStatements++
 			if first == nil {
 				first = &p
 			}
+		}
+		if first == nil && slices.Contains(j.imports.Expanded, p.File) {
+			first = &p
 		}
 	}
 	if first == nil {
@@ -228,7 +246,7 @@ func (v *verdict) importNotices(j judgment) {
 	dirs := map[string]bool{}
 	n := 0
 	for _, m := range j.imports.Missed {
-		if !j.touched.has(m.File, m.Line) {
+		if !j.touched.has(m.File, m.Line) && !slices.Contains(j.imports.Expanded, m.File) {
 			continue
 		}
 		n++
@@ -284,7 +302,7 @@ func summaryFor(c counts) string {
 		count(c.errs, "error"), count(c.warns, "warning"), count(c.optOuts, "opt-out"),
 		count(c.files, "file"), count(c.lines, "changed line"))
 	if c.unreadable > 0 {
-		sum += "; " + count(c.unreadable, "file") + " skipped, not readable as text"
+		sum += "; " + count(c.unreadable, "file") + " skipped, could not be read"
 	}
 	if c.notRegular > 0 {
 		sum += "; " + count(c.notRegular, "changed .py path") + " skipped, not regular files (symlink or submodule)"
@@ -300,7 +318,7 @@ func summaryFor(c counts) string {
 	if c.importStatements > 0 {
 		sum += "; imports: " + count(c.importStatements, "statement") + " checked"
 	}
-	if c.structureDirs == 0 && c.scanned == 0 && c.excluded == 0 {
+	if c.structureDirs == 0 && c.scanned == 0 && c.excluded == 0 && c.importStatements == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"
 	}
 	if c.base != "" {

@@ -974,7 +974,7 @@ func TestNonUTF8PythonFilesAreTranscodedOrSkippedLoudly(t *testing.T) {
 		"pkg/legacy.py:3:",
 		`pkg/broken.py:1:1: june/encoding file not scanned: it is not valid UTF-8 and declares no other encoding.`,
 		"1 warning,",
-		"; 1 file skipped, not readable as text;",
+		"; 1 file skipped, could not be read;",
 		"checked 2 files",
 	} {
 		if !strings.Contains(out, want) {
