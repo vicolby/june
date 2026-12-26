@@ -163,7 +163,7 @@ A human still reviews the rule and its examples: a verified rule matches its exa
 
 ### Structure rules
 
-ast-grep reads one file at a time, so it cannot say that a file or folder must exist. A rule file with `kind: structure` is judged by june itself over the file tree instead, beside the ast-grep rules in the same rules directory. This is for layout: every domain module under `app/` has `routes.py`, `schemas.py` and `service.py`, and a mirrored `tests/<module>/`.
+ast-grep reads one file at a time, so it cannot say that a file or folder must exist, or that a name must not. A rule file with `kind: structure` is judged by june itself over the file tree instead, beside the ast-grep rules in the same rules directory. This is for layout: every domain module under `app/` has `routes.py`, `schemas.py` and `service.py`, and a mirrored `tests/<module>/`; no file anywhere is named `utils.py`.
 
 ```yaml
 # .june/rules/LAYOUT01.yml
@@ -177,20 +177,34 @@ ignores: [app/core]
 require: [routes.py, schemas.py, service.py, "/tests/{module}/"]
 ```
 
+A rule that forbids a name is one line, and covers the whole repository:
+
+```yaml
+# .june/rules/NOUTILS.yml
+id: NOUTILS
+kind: structure
+severity: error
+message: "Name a module after what it holds. Fix: rename utils.py."
+forbid: ["utils.py"]
+```
+
 | Key | Meaning |
 | --- | --- |
 | `id`, `severity`, `message`, `note`, `url` | As for ast-grep rules: `severity` is `error` or `warning`, `message` is the corrective instruction. |
-| `match` | A directory path relative to the repository root. A rule cannot match the repository root yet. A segment `{name}` captures one directory name, so `app/{module}/` is every folder directly under `app/`. A segment is a literal or a whole `{name}`; use `ignores` for globs. |
-| `ignores` | Path globs, relative to the repository root, that keep directories out of `match`. A glob that matches a directory also ignores the directories below it. Same glob syntax as [`exclude`](#excluding-paths). |
+| `match` | A directory path relative to the repository root. Required, except for a rule that has only `forbid`, which then covers the whole repository. A rule cannot match the repository root yet. A segment `{name}` captures one directory name, so `app/{module}/` is every folder directly under `app/`. A segment is a literal or a whole `{name}`; use `ignores` for globs. |
+| `ignores` | Path globs, relative to the repository root, that keep directories out of `match`, or out of a `forbid` rule that has no `match`. A glob that matches a directory also ignores the directories below it. Same glob syntax as [`exclude`](#excluding-paths). |
 | `require` | Files and directories every matched directory must hold. A path is relative to the matched directory; a leading `/` makes it relative to the repository root, so `/tests/{module}/` names a path outside. A trailing `/` requires a directory (it exists when any file is below it, or when it is a submodule or nested repository). `{name}` fills in a capture of `match`, also inside a segment, as in `test_{module}.py`. |
 | `allow` | Names of other entries a matched directory may hold: one name, `*` as a wildcard, a trailing `/` for a directory (`"*.md"`, `"*/"`). Only with `extra: error`. |
 | `extra` | `error` makes any entry of a matched directory that is neither required nor allowed a violation. Omit it to allow other entries. |
+| `forbid` | Names that no entry may have, at any depth: one name, `*` as a wildcard, a trailing `/` for a directory (`"utils.py"`, `"*_helpers.py"`, `"tmp*"`, `"legacy/"`). A name matches the last segment of a path, so `"utils.py"` forbids `utils.py` at the repository root and `app/orders/utils.py` alike, and a file name never matches a directory of that name. Without `match` it covers the whole repository; with `match`, every depth below each matched directory (not the matched directory itself); `ignores` narrows it either way. |
 
-A rule needs `require`, `extra` or both. Keys june does not use are refused by name.
+A rule needs at least one of `require`, `extra` or `forbid`. `forbid` may be combined with the others, and is the only one that may omit `match`. An empty `forbid` list, an empty name, and a name with a `/` in the middle, such as `"a/b.py"`, are refused. Keys june does not use are refused by name.
 
 **What a change judges.** A matched directory is checked when the change added, renamed or deleted a path anywhere under it, so deleting `app/orders/service.py` checks `app/orders/`. Changes only to an external required path, such as `tests/orders/`, do not activate `app/orders/`. A rename is a delete and an add. Editing a file's content is not a change to structure. A directory the change did not touch never fails, so old violations need no cleanup and no baseline. Inside a checked directory, a missing required path fails, and so does an extra entry, but only an entry the change added: an old extra entry is not the change's to fix. The same holds from any working directory, with `--exclude` and with positional paths: a run from a subdirectory judges the changes below it. An excluded directory that cannot be read still counts as an entry, but when the verdict of a checked directory depends on what it holds, such as a required path inside it, june exits 2 instead of guessing; `--legacy` leaves out what it cannot tell.
 
-A finding attaches to the matched directory when a required path is missing, one finding for each, and to the added path when an entry is not allowed. It reads `app/orders:1:1: LAYOUT01 missing app/orders/service.py. <message>`: the location is a directory path, line 1, column 1. With [`--legacy`](#usage), the violations the change did not cause are listed as information, and never change the exit code. Findings flow through every `--format`, with a stable [fingerprint](../COMPATIBILITY.md#output-formats) over the path, the rule id, the message and the missing or unexpected entry. They count as errors or warnings in the summary, which also says `structure: N directories checked`.
+**What `forbid` judges.** Only a path the change adds can violate `forbid`, including the new name of a rename: an existing `utils.py` never fails and needs no cleanup, and editing it is not a change to structure. A forbidden directory name is violated when the change adds any path below a directory of that name, even to a directory that already existed, and is reported once, on the first added path below it. With [`--legacy`](#usage), the existing entries with a forbidden name are listed as information and never change the exit code.
+
+A finding attaches to the matched directory when a required path is missing, one finding for each, and to the added path when an entry is not allowed or has a forbidden name. It reads `app/orders:1:1: LAYOUT01 missing app/orders/service.py. <message>`: the location is a directory path, line 1, column 1. A forbidden name reads `app/orders/utils.py:1:1: NOUTILS forbidden app/orders/utils.py. <message>`, on the added path. With [`--legacy`](#usage), the violations the change did not cause are listed as information, and never change the exit code. Findings flow through every `--format`, with a stable [fingerprint](../COMPATIBILITY.md#output-formats) over the path, the rule id, the message and the missing, unexpected or forbidden entry. They count as errors or warnings in the summary, which also says `structure: N directories checked`.
 
 **Examples are lists of paths.** The sidecar `rule-tests/LAYOUT01-test.yml` has the same `id`, `valid` and `invalid` as for any rule, but each example is a list of file paths forming a virtual tree in which every path is new:
 
@@ -203,6 +217,8 @@ invalid:
 ```
 
 `june verify` evaluates them without ast-grep and refuses a rule whose examples misbehave, with the same diagnostics (`example` list and index in JSON). Rule ids share one namespace with ast-grep rules.
+
+A forbid rule's examples add the same way, with every path new: `NOUTILS` with `forbid: ["utils.py"]` has the valid example `[app/orders/service.py]` and the invalid examples `[app/orders/service.py, app/utils.py]` and `[utils.py]`.
 
 A structure finding has no line, so it has no [opt-out](#opt-outs) comment: exempt a directory with `ignores`.
 
