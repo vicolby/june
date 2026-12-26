@@ -446,7 +446,7 @@ func resolve(dir, path string) string {
 // faultDiagnostics words rule faults as failures reading "<cause>. Fix: <instruction>" with a rules-directory label.
 // A fault that concerns no directory, such as a missing ast-grep, has no label.
 // A failure carries the labelled file and the rule id for machine-readable formats.
-// display holds the directories as the caller spelled them, indexed like Fault.Dir.
+// display holds the directories as the caller spelled them, indexed like Fault.At.Dir.
 // base is the working directory used to shorten absolute paths within it.
 func faultDiagnostics(base string, display []string, faults []rules.Fault) []diag.Diagnostic {
 	ds := make([]diag.Diagnostic, len(faults))
@@ -456,10 +456,10 @@ func faultDiagnostics(base string, display []string, faults []rules.Fault) []dia
 			cause += " (also defined in " + label(base, display[f.Also.Dir], f.Also.Path) + ")"
 		}
 		d := diag.Diagnostic{Kind: diag.Failure, Sev: diag.Error, Code: f.Rule, ExampleList: f.ExampleList, ExampleIndex: f.ExampleIndex}
-		if f.Dir == rules.NoDir {
+		if f.At == nil {
 			d.Msg = cause + ". Fix: " + f.Fix
 		} else {
-			d.File = label(base, display[f.Dir], f.Path)
+			d.File = label(base, display[f.At.Dir], f.At.Path)
 			d.Msg = d.File + ": " + cause + ". Fix: " + f.Fix
 		}
 		ds[i] = d

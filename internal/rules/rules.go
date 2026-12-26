@@ -50,17 +50,13 @@ type Place struct {
 	Path string
 }
 
-// NoDir is the Fault.Dir of a fault that concerns no rules directory, such as a missing ast-grep.
-const NoDir = -1
-
 // Fault is one reason a rule directory cannot be trusted.
-// Dir is the index of the directory it concerns in the list given to Load, or NoDir.
-// Path is relative to that directory, empty when the fault concerns the directory itself.
+// At is where it is, and is nil for a fault that concerns no rules directory, such as a missing ast-grep.
+// Its Path is empty when the fault concerns the directory itself.
 // Rule is the id of the rule it concerns, when it concerns one.
 // Also is the other file involved when two files conflict, such as a rule id defined twice.
 type Fault struct {
-	Dir   int
-	Path  string
+	At    *Place
 	Rule  string
 	Cause string
 	Fix   string
@@ -70,9 +66,6 @@ type Fault struct {
 	ExampleList  string
 	ExampleIndex int
 }
-
-// general is a fault that concerns no rules directory.
-func general(cause, fix string) Fault { return Fault{Dir: NoDir, Cause: cause, Fix: fix} }
 
 // entry is one rule file waiting for its examples to be verified.
 type entry struct {
@@ -245,9 +238,9 @@ func reserved(id string) bool {
 	return len(id) >= len(reservedPrefix) && strings.EqualFold(id[:len(reservedPrefix)], reservedPrefix)
 }
 
-// reservedFault refuses a rule or scaffold id in june's namespace.
-func reservedFault(id string) Fault {
-	return Fault{Rule: id, Cause: fmt.Sprintf("the rule id %s is reserved: ids starting with june, in any case, belong to june", id),
+// reservedFault refuses a rule or scaffold id in june's namespace. It concerns no directory until the caller places it.
+func reservedFault(id string) *Fault {
+	return &Fault{Rule: id, Cause: fmt.Sprintf("the rule id %s is reserved: ids starting with june, in any case, belong to june", id),
 		Fix: "rename the rule so its id does not start with june"}
 }
 
@@ -320,18 +313,17 @@ func LoadRule(ctx context.Context, id string, dirs ...string) (*RuleSet, []Fault
 func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 	bin, err := exec.LookPath(astGrepName)
 	if err != nil {
-		return nil, []Fault{general("ast-grep was not found", astGrepFindFix)}
+		return nil, []Fault{{Cause: "ast-grep was not found", Fix: astGrepFindFix}}
 	}
 	version, fault := versionFault(ctx, bin)
 	if fault != nil {
 		if err := ctx.Err(); err != nil {
-			f := general("the ast-grep version check was cancelled", "run june again")
-			fault = &f
+			fault = &Fault{Cause: "the ast-grep version check was cancelled", Fix: "run june again"}
 		}
 		return nil, []Fault{*fault}
 	}
 	if len(dirs) == 0 {
-		return nil, []Fault{general("no rules directory was given", "point --rules at a rules directory")}
+		return nil, []Fault{{Cause: "no rules directory was given", Fix: "point --rules at a rules directory"}}
 	}
 
 	var faults []Fault
@@ -343,35 +335,34 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 		info, err := os.Stat(dir)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			faults = append(faults, Fault{Dir: i, Cause: "the rules directory does not exist", Fix: "create it or point --rules at an existing rules directory"})
+			faults = append(faults, Fault{At: &Place{Dir: i}, Cause: "the rules directory does not exist", Fix: "create it or point --rules at an existing rules directory"})
 			continue
 		case err != nil:
-			faults = append(faults, Fault{Dir: i, Cause: "the rules directory cannot be read", Fix: "make the rules directory readable"})
+			faults = append(faults, Fault{At: &Place{Dir: i}, Cause: "the rules directory cannot be read", Fix: "make the rules directory readable"})
 			continue
 		case !info.IsDir():
-			faults = append(faults, Fault{Dir: i, Cause: "the rules path is a file, not a directory", Fix: "point --rules at the directory that holds the rule files, not at one rule file"})
+			faults = append(faults, Fault{At: &Place{Dir: i}, Cause: "the rules path is a file, not a directory", Fix: "point --rules at the directory that holds the rule files, not at one rule file"})
 			continue
 		}
 		files, err := RuleFiles(dir)
 		if err != nil {
-			faults = append(faults, Fault{Dir: i, Cause: "the rules directory cannot be read", Fix: "make the rules directory readable"})
+			faults = append(faults, Fault{At: &Place{Dir: i}, Cause: "the rules directory cannot be read", Fix: "make the rules directory readable"})
 			continue
 		}
 		if len(files) == 0 {
-			faults = append(faults, Fault{Dir: i, Cause: "the rules directory holds no rules", Fix: "add a rule file such as NAME.yml with its rule-tests/NAME-test.yml, or point --rules elsewhere"})
+			faults = append(faults, Fault{At: &Place{Dir: i}, Cause: "the rules directory holds no rules", Fix: "add a rule file such as NAME.yml with its rule-tests/NAME-test.yml, or point --rules elsewhere"})
 			continue
 		}
 		for _, name := range files {
-			e, rfs := readRule(dir, name)
-			for _, f := range rfs {
-				f.Dir = i
-				faults = append(faults, f)
+			e, fault := readRule(dir, Place{Dir: i, Path: name})
+			if fault != nil {
+				faults = append(faults, *fault)
 			}
 			if e.id == "" {
 				continue
 			}
 			if first, dup := knownID(places, e.id); dup {
-				faults = append(faults, Fault{Dir: i, Path: name, Rule: e.id, Cause: fmt.Sprintf("the rule id %s is duplicated", e.id), Fix: "give every rule a unique id", Also: &first})
+				faults = append(faults, Fault{At: &Place{Dir: i, Path: name}, Rule: e.id, Cause: fmt.Sprintf("the rule id %s is duplicated", e.id), Fix: "give every rule a unique id", Also: &first})
 				continue
 			}
 			here := Place{Dir: i, Path: name}
@@ -379,15 +370,11 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 			e.place = here
 			entries = append(entries, e)
 		}
-		us, ufs := readUtils(dir)
-		for _, f := range ufs {
-			f.Dir = i
-			faults = append(faults, f)
-		}
+		us, ufs := readUtils(dir, i)
+		faults = append(faults, ufs...)
 		for _, u := range us {
-			u.place.Dir = i
 			if first, dup := knownID(utilPlaces, u.id); dup {
-				faults = append(faults, Fault{Dir: i, Path: u.place.Path, Cause: fmt.Sprintf("the utility rule id %s is duplicated", u.id), Fix: "give every utility rule a unique id", Also: &first})
+				faults = append(faults, Fault{At: &Place{Dir: i, Path: u.place.Path}, Cause: fmt.Sprintf("the utility rule id %s is duplicated", u.id), Fix: "give every utility rule a unique id", Also: &first})
 				continue
 			}
 			utilPlaces[u.id] = u.place
@@ -411,7 +398,7 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 				known[i] = e.id
 			}
 			sort.Strings(known)
-			return nil, []Fault{general(fmt.Sprintf("no rule has the id %s (rules found: %s)", only, strings.Join(known, ", ")), "pass the id of a rule in the rules directories to --rule")}
+			return nil, []Fault{{Cause: fmt.Sprintf("no rule has the id %s (rules found: %s)", only, strings.Join(known, ", ")), Fix: "pass the id of a rule in the rules directories to --rule"}}
 		}
 		entries = kept
 	}
@@ -898,44 +885,45 @@ func RuleFiles(dir string) ([]string, error) {
 	return names, nil
 }
 
-// readRule reads one rule file and its examples. The entry has an empty id when the faults make the rule unusable.
-func readRule(dir, name string) (entry, []Fault) {
+// readRule reads the rule file at in dir and its examples. The entry has an empty id when the fault makes the rule unusable.
+func readRule(dir string, at Place) (entry, *Fault) {
+	name := at.Path
 	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
-		return entry{}, []Fault{{Path: name, Cause: "the rule cannot be read", Fix: "make the rule file readable"}}
+		return entry{}, &Fault{At: &at, Cause: "the rule cannot be read", Fix: "make the rule file readable"}
 	}
 	var doc ruleDoc
 	if err := decodeDocument(raw, &doc); err != nil {
-		return entry{}, []Fault{{Path: name, Cause: "the rule must be one valid YAML document", Fix: "keep exactly one valid YAML document in the rule file"}}
+		return entry{}, &Fault{At: &at, Cause: "the rule must be one valid YAML document", Fix: "keep exactly one valid YAML document in the rule file"}
 	}
 	if doc.ID == "" {
-		return entry{}, []Fault{{Path: name, Cause: "the rule has no id", Fix: "add an id such as MY001"}}
+		return entry{}, &Fault{At: &at, Cause: "the rule has no id", Fix: "add an id such as MY001"}
 	}
 	if reserved(doc.ID) {
 		f := reservedFault(doc.ID)
-		f.Path = name
-		return entry{}, []Fault{f}
+		f.At = &at
+		return entry{}, f
 	}
 	if doc.ID == "." || doc.ID == ".." || strings.ContainsAny(doc.ID, "/\\") {
-		return entry{}, []Fault{{Path: name, Cause: "the rule id is not a filename", Fix: "use a rule id without path separators"}}
+		return entry{}, &Fault{At: &at, Cause: "the rule id is not a filename", Fix: "use a rule id without path separators"}
 	}
 	keys := usedKeys
 	switch {
 	case doc.Kind == structure.Kind:
 		keys = structure.Keys
 	case doc.Kind != "":
-		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has kind %q, which june does not accept", doc.ID, doc.Kind), Fix: "remove kind for an ast-grep rule, or write kind: " + structure.Kind + " for a structure rule"}}
+		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has kind %q, which june does not accept", doc.ID, doc.Kind), Fix: "remove kind for an ast-grep rule, or write kind: " + structure.Kind + " for a structure rule"}
 	case !strings.EqualFold(doc.Language, "python"):
-		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: "the rule language is not Python", Fix: "set language to python"}}
+		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: "the rule language is not Python", Fix: "set language to python"}
 	}
-	if fault, ok := severityFault(name, doc); !ok {
-		return entry{}, []Fault{fault}
+	if fault := severityFault(at, doc); fault != nil {
+		return entry{}, fault
 	}
 	if unused := unusedKeys(raw, keys); len(unused) > 0 {
-		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which june does not use", doc.ID, quoteKeys(unused)), Fix: "remove it; june reads only " + strings.Join(keys, ", ") + ", so put the correction in the message"}}
+		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which june does not use", doc.ID, quoteKeys(unused)), Fix: "remove it; june reads only " + strings.Join(keys, ", ") + ", so put the correction in the message"}
 	}
 	if strings.TrimSpace(doc.Message) == "" {
-		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has an empty message", doc.ID), Fix: "write the corrective instruction in the message"}}
+		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has an empty message", doc.ID), Fix: "write the corrective instruction in the message"}
 	}
 	var meta ruleMeta
 	for _, field := range []struct {
@@ -950,7 +938,7 @@ func readRule(dir, name string) (entry, []Fault) {
 			continue
 		}
 		if field.node.Tag != "!!str" {
-			return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has a %s that is not a string", doc.ID, field.name), Fix: "write the " + field.name + " as a string or remove it"}}
+			return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has a %s that is not a string", doc.ID, field.name), Fix: "write the " + field.name + " as a string or remove it"}
 		}
 		*field.dst = strings.TrimSpace(field.node.Value)
 	}
@@ -959,7 +947,7 @@ func readRule(dir, name string) (entry, []Fault) {
 	if doc.Kind == structure.Kind {
 		rule, bad := structure.Parse(raw)
 		if bad != nil {
-			return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s %s", doc.ID, bad.Cause), Fix: bad.Fix}}
+			return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s %s", doc.ID, bad.Cause), Fix: bad.Fix}
 		}
 		severity := doc.Severity
 		for severity.Kind == yaml.AliasNode {
@@ -971,30 +959,30 @@ func readRule(dir, name string) (entry, []Fault) {
 	sidecar := filepath.Join(testsDir, doc.ID+"-test.yml")
 	rawEx, err := os.ReadFile(filepath.Join(dir, sidecar))
 	if err != nil {
-		return entry{}, []Fault{{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has no examples", doc.ID), Fix: fmt.Sprintf("add %s with valid and invalid examples", sidecar)}}
+		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has no examples", doc.ID), Fix: fmt.Sprintf("add %s with valid and invalid examples", sidecar)}
 	}
 	if sx != nil {
-		if fault := readStructureExamples(sidecar, doc.ID, rawEx, sx); fault != nil {
-			return entry{}, []Fault{*fault}
+		if fault := readStructureExamples(Place{Dir: at.Dir, Path: sidecar}, doc.ID, rawEx, sx); fault != nil {
+			return entry{}, fault
 		}
 		return entry{id: doc.ID, doc: strings.TrimRight(string(raw), "\n"), meta: meta, sx: sx}, nil
 	}
 	var ex exampleDoc
 	if err := decodeDocument(rawEx, &ex); err != nil {
-		return entry{}, []Fault{{Path: sidecar, Rule: doc.ID, Cause: "the examples must be one valid YAML document", Fix: "keep exactly one valid YAML document in the examples file"}}
+		return entry{}, &Fault{At: &Place{Dir: at.Dir, Path: sidecar}, Rule: doc.ID, Cause: "the examples must be one valid YAML document", Fix: "keep exactly one valid YAML document in the examples file"}
 	}
 	if ex.ID != doc.ID {
-		return entry{}, []Fault{{Path: sidecar, Rule: doc.ID, Cause: "the examples id does not match the rule id", Fix: "set the examples id to " + doc.ID}}
+		return entry{}, &Fault{At: &Place{Dir: at.Dir, Path: sidecar}, Rule: doc.ID, Cause: "the examples id does not match the rule id", Fix: "set the examples id to " + doc.ID}
 	}
 	if len(ex.Valid) == 0 || len(ex.Invalid) == 0 {
-		return entry{}, []Fault{{Path: sidecar, Rule: doc.ID, Cause: fmt.Sprintf("rule %s needs both valid and invalid examples", doc.ID), Fix: "add at least one of each"}}
+		return entry{}, &Fault{At: &Place{Dir: at.Dir, Path: sidecar}, Rule: doc.ID, Cause: fmt.Sprintf("rule %s needs both valid and invalid examples", doc.ID), Fix: "add at least one of each"}
 	}
 	return entry{id: doc.ID, doc: strings.TrimRight(string(raw), "\n"), ex: ex, meta: meta}, nil
 }
 
 // readStructureExamples reads the sidecar of a structure rule, whose examples are lists of file paths.
-func readStructureExamples(sidecar, id string, raw []byte, sx *structureEntry) *Fault {
-	fault := func(cause, fix string) *Fault { return &Fault{Path: sidecar, Rule: id, Cause: cause, Fix: fix} }
+func readStructureExamples(at Place, id string, raw []byte, sx *structureEntry) *Fault {
+	fault := func(cause, fix string) *Fault { return &Fault{At: &at, Rule: id, Cause: cause, Fix: fix} }
 	if err := decodeDocument(raw, &sx.examples); err != nil {
 		return fault("the examples must be one valid YAML document whose valid and invalid entries are lists of file paths", "write each example as a list of paths, such as - [app/orders/routes.py, app/orders/service.py]")
 	}
@@ -1028,7 +1016,7 @@ func verifyStructure(e entry) []Fault {
 			list, problem = e.sx.examples.Invalid, "is not reported by the rule"
 		}
 		faults = append(faults, Fault{
-			Dir: e.place.Dir, Path: path, Rule: e.id,
+			At: &Place{Dir: e.place.Dir, Path: path}, Rule: e.id,
 			Cause:        fmt.Sprintf("rule %s %s example #%d %q %s", e.id, m.List, m.Index, strings.Join(list[m.Index-1], ", "), problem),
 			Fix:          fmt.Sprintf(exampleFixHint, path),
 			ExampleList:  m.List,
@@ -1039,7 +1027,8 @@ func verifyStructure(e entry) []Fault {
 }
 
 // severityFault refuses a rule whose severity is not error or warning, because any other rule could never fail a check.
-func severityFault(name string, doc ruleDoc) (Fault, bool) {
+// It returns nil for a severity june accepts.
+func severityFault(at Place, doc ruleDoc) *Fault {
 	node := doc.Severity
 	for node.Kind == yaml.AliasNode {
 		node = *node.Alias
@@ -1047,24 +1036,24 @@ func severityFault(name string, doc ruleDoc) (Fault, bool) {
 	fix := "set severity to error to fail the check, or to warning to report without failing"
 	switch {
 	case node.Kind == 0 || node.Tag == "!!null" || (node.Kind == yaml.ScalarNode && node.Value == ""):
-		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has no severity, so it could never fail a check", doc.ID), Fix: fix}, false
+		return &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has no severity, so it could never fail a check", doc.ID), Fix: fix}
 	case node.Kind != yaml.ScalarNode:
-		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has a severity that is not a string, which june does not accept", doc.ID), Fix: fix}, false
+		return &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has a severity that is not a string, which june does not accept", doc.ID), Fix: fix}
 	case node.Value != severityError && node.Value != severityWarning:
-		return Fault{Path: name, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has severity %q, which june does not accept", doc.ID, node.Value), Fix: fix}, false
+		return &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has severity %q, which june does not accept", doc.ID, node.Value), Fix: fix}
 	}
-	return Fault{}, true
+	return nil
 }
 
-// readUtils reads the global utility rules of dir: the rule files directly inside its utils directory.
+// readUtils reads the global utility rules of dir, the i-th rules directory: the rule files directly inside its utils directory.
 // A directory without one has none. june validates utility ids here; ast-grep validates their language and matcher during verification.
-func readUtils(dir string) ([]utilEntry, []Fault) {
+func readUtils(dir string, i int) ([]utilEntry, []Fault) {
 	files, err := RuleFiles(filepath.Join(dir, utilsDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, []Fault{{Path: utilsDir, Cause: "the utils directory cannot be read", Fix: "make the utils directory readable"}}
+		return nil, []Fault{{At: &Place{Dir: i, Path: utilsDir}, Cause: "the utils directory cannot be read", Fix: "make the utils directory readable"}}
 	}
 	var out []utilEntry
 	var faults []Fault
@@ -1072,19 +1061,19 @@ func readUtils(dir string) ([]utilEntry, []Fault) {
 		path := filepath.Join(utilsDir, name)
 		raw, err := os.ReadFile(filepath.Join(dir, path))
 		if err != nil {
-			faults = append(faults, Fault{Path: path, Cause: "the utility rule cannot be read", Fix: "make the utility rule file readable"})
+			faults = append(faults, Fault{At: &Place{Dir: i, Path: path}, Cause: "the utility rule cannot be read", Fix: "make the utility rule file readable"})
 			continue
 		}
 		var doc ruleDoc
 		if err := decodeDocument(raw, &doc); err != nil {
-			faults = append(faults, Fault{Path: path, Cause: "the utility rule must be one valid YAML document", Fix: "keep exactly one valid YAML document in the utility rule file"})
+			faults = append(faults, Fault{At: &Place{Dir: i, Path: path}, Cause: "the utility rule must be one valid YAML document", Fix: "keep exactly one valid YAML document in the utility rule file"})
 			continue
 		}
 		if doc.ID == "" || doc.ID == "." || doc.ID == ".." || strings.ContainsAny(doc.ID, "/\\") {
-			faults = append(faults, Fault{Path: path, Cause: "the utility rule has no id, or its id is not a filename", Fix: "give it an id such as is-print, without path separators"})
+			faults = append(faults, Fault{At: &Place{Dir: i, Path: path}, Cause: "the utility rule has no id, or its id is not a filename", Fix: "give it an id such as is-print, without path separators"})
 			continue
 		}
-		out = append(out, utilEntry{place: Place{Path: path}, ruleSource: ruleSource{id: doc.ID, text: strings.TrimRight(string(raw), "\n")}})
+		out = append(out, utilEntry{place: Place{Dir: i, Path: path}, ruleSource: ruleSource{id: doc.ID, text: strings.TrimRight(string(raw), "\n")}})
 	}
 	return out, faults
 }
@@ -1149,7 +1138,7 @@ var (
 func verify(ctx context.Context, bin string, dirs []string, entries []entry, utils []utilEntry, only string, unexamined bool) []Fault {
 	scratch, err := os.MkdirTemp("", "june-rules-")
 	if err != nil {
-		return []Fault{general("the examples cannot be run", "make the temporary directory writable")}
+		return []Fault{{Cause: "the examples cannot be run", Fix: "make the temporary directory writable"}}
 	}
 	defer func() { _ = os.RemoveAll(scratch) }() // Best-effort scratch cleanup cannot change verification.
 	if real, err := filepath.EvalSymlinks(scratch); err == nil {
@@ -1160,8 +1149,8 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 	for _, e := range entries {
 		where[e.id] = e
 	}
-	if faults := stage(scratch, dirs, entries, utils, only); len(faults) > 0 {
-		return faults
+	if fault := stage(scratch, dirs, entries, utils, only); fault != nil {
+		return []Fault{*fault}
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -1173,7 +1162,7 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 		return nil
 	}
 	if ctx.Err() != nil {
-		return []Fault{general("the examples were cancelled", "run june again")}
+		return []Fault{{Cause: "the examples were cancelled", Fix: "run june again"}}
 	}
 
 	text := strings.ReplaceAll(stdout.String()+"\n"+stderr.String(), scratch+string(filepath.Separator), "")
@@ -1189,8 +1178,7 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 			ordinal = fmt.Sprintf("#%d ", n)
 		}
 		f := Fault{
-			Dir:   where[c.rule].place.Dir,
-			Path:  path,
+			At:    &Place{Dir: where[c.rule].place.Dir, Path: path},
 			Rule:  c.rule,
 			Cause: fmt.Sprintf("rule %s %s example %s%q %s", c.rule, c.kind, ordinal, oneLine(c.code), c.problem),
 			Fix:   fmt.Sprintf(exampleFixHint, path),
@@ -1206,8 +1194,7 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 	for _, m := range failLine.FindAllStringSubmatch(text, -1) {
 		path := filepath.Join(testsDir, m[1]+"-test.yml")
 		faults = append(faults, Fault{
-			Dir:   where[m[1]].place.Dir,
-			Path:  path,
+			At:    &Place{Dir: where[m[1]].place.Dir, Path: path},
 			Rule:  m[1],
 			Cause: fmt.Sprintf("an example of rule %s misbehaves (%s)", m[1], caseDetails(text)),
 			Fix:   fmt.Sprintf(exampleFixHint, path),
@@ -1223,10 +1210,10 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 			filtered.Dir = scratch
 			out, _ := filtered.CombinedOutput()
 			if ctx.Err() != nil {
-				return []Fault{general("the examples were cancelled", "run june again")}
+				return []Fault{{Cause: "the examples were cancelled", Fix: "run june again"}}
 			}
 			if text := string(out); strings.Contains(text, "Cannot parse glob pattern") {
-				faults = append(faults, Fault{Dir: e.place.Dir, Path: e.place.Path, Rule: e.id, Cause: "a rule has a files or ignores pattern that is not a valid glob (" + oneLine(failureReason(text)) + ")", Fix: "fix the glob in the rule's files or ignores"})
+				faults = append(faults, Fault{At: &Place{Dir: e.place.Dir, Path: e.place.Path}, Rule: e.id, Cause: "a rule has a files or ignores pattern that is not a valid glob (" + oneLine(failureReason(text)) + ")", Fix: "fix the glob in the rule's files or ignores"})
 			}
 		}
 		if len(faults) > 0 {
@@ -1236,7 +1223,7 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 	if m := parseLine.FindStringSubmatch(text); m != nil {
 		name := m[1]
 		at := where[strings.TrimSuffix(strings.TrimPrefix(name, "rules"+string(filepath.Separator)), ".yml")]
-		return []Fault{{Dir: at.place.Dir, Path: at.place.Path, Rule: at.id, Cause: "ast-grep cannot parse the rule (" + oneLine(failureReason(text)) + ")", Fix: "fix the rule so ast-grep accepts it"}}
+		return []Fault{{At: &Place{Dir: at.place.Dir, Path: at.place.Path}, Rule: at.id, Cause: "ast-grep cannot parse the rule (" + oneLine(failureReason(text)) + ")", Fix: "fix the rule so ast-grep accepts it"}}
 	}
 	if unexamined && strings.Contains(text, "No test cases were run") {
 		return nil
@@ -1245,7 +1232,7 @@ func verify(ctx context.Context, bin string, dirs []string, entries []entry, uti
 	if reason := reasonLine(strings.TrimPrefix(strings.TrimSpace(text), "Error: "), scratch); reason != "" {
 		cause += " (" + reason + ")" // ast-grep names no file for an error in a utility rule, so its words are all there is
 	}
-	return []Fault{general(cause, "run ast-grep test on the rules directory to see why")}
+	return []Fault{{Cause: cause, Fix: "run ast-grep test on the rules directory to see why"}}
 }
 
 // stagedFile is one file already written into the scratch tree.
@@ -1256,44 +1243,44 @@ type stagedFile struct {
 
 // stage lays rule files and examples out the way ast-grep test expects them.
 // A destination that already exists is a duplicate rule id and is left untouched.
-func stage(scratch string, dirs []string, entries []entry, utils []utilEntry, only string) []Fault {
+func stage(scratch string, dirs []string, entries []entry, utils []utilEntry, only string) *Fault {
 	if err := writeConfig(scratch); err != nil {
-		return []Fault{general("the examples cannot be run", "make the temporary directory writable")}
+		return &Fault{Cause: "the examples cannot be run", Fix: "make the temporary directory writable"}
 	}
 	if err := os.MkdirAll(filepath.Join(scratch, testsDir), 0o755); err != nil {
-		return []Fault{general("the examples cannot be run", "make the temporary directory writable")}
+		return &Fault{Cause: "the examples cannot be run", Fix: "make the temporary directory writable"}
 	}
 	for _, u := range utils {
 		if err := os.WriteFile(filepath.Join(scratch, utilsDir, u.id+".yml"), []byte(u.text), 0o644); err != nil {
-			return []Fault{general("the examples cannot be run", "make the temporary directory writable")}
+			return &Fault{Cause: "the examples cannot be run", Fix: "make the temporary directory writable"}
 		}
 	}
 	var laid []stagedFile
 	for _, e := range entries {
 		dir := dirs[e.place.Dir]
 		ruleDst := filepath.Join(scratch, "rules", e.id+".yml")
-		if fault, bad := lay(filepath.Join(dir, e.place.Path), ruleDst, e, &laid); bad {
-			return []Fault{fault}
+		if fault := lay(filepath.Join(dir, e.place.Path), ruleDst, e, &laid); fault != nil {
+			return fault
 		}
 		if only != "" && e.id != only {
 			continue
 		}
 		side := filepath.Join(testsDir, e.id+"-test.yml")
-		if fault, bad := lay(filepath.Join(dir, side), filepath.Join(scratch, side), e, &laid); bad {
-			return []Fault{fault}
+		if fault := lay(filepath.Join(dir, side), filepath.Join(scratch, side), e, &laid); fault != nil {
+			return fault
 		}
 	}
 	return nil
 }
 
 // lay copies src to a new file at dst. An existing dst is a duplicate of a rule already staged.
-func lay(src, dst string, e entry, laid *[]stagedFile) (Fault, bool) {
+func lay(src, dst string, e entry, laid *[]stagedFile) *Fault {
 	if err := copyNew(src, dst); err != nil {
 		if !errors.Is(err, os.ErrExist) {
-			return general("the examples cannot be run", "make the rules directory readable"), true
+			return &Fault{Cause: "the examples cannot be run", Fix: "make the rules directory readable"}
 		}
-		f := Fault{
-			Dir: e.place.Dir, Path: e.place.Path, Rule: e.id,
+		f := &Fault{
+			At: &Place{Dir: e.place.Dir, Path: e.place.Path}, Rule: e.id,
 			Cause: fmt.Sprintf("the rule id %s is duplicated", e.id),
 			Fix:   "give every rule a unique id",
 		}
@@ -1307,10 +1294,10 @@ func lay(src, dst string, e entry, laid *[]stagedFile) (Fault, bool) {
 				}
 			}
 		}
-		return f, true
+		return f
 	}
 	*laid = append(*laid, stagedFile{path: dst, place: e.place})
-	return Fault{}, false
+	return nil
 }
 
 // copyNew writes dst as a new file. An existing destination is left untouched.

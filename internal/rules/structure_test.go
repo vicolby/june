@@ -102,7 +102,7 @@ invalid:
 		{"invalid", 1, `rule STRUCT01 invalid example #1 "app/a/routes.py, app/a/schemas.py, app/a/service.py" is not reported by the rule`},
 	}
 	for i, f := range faults {
-		if f.Path != "rule-tests/STRUCT01-test.yml" || f.Rule != "STRUCT01" || f.ExampleList != want[i].list || f.ExampleIndex != want[i].index || f.Cause != want[i].cause {
+		if pathOf(f) != "rule-tests/STRUCT01-test.yml" || f.Rule != "STRUCT01" || f.ExampleList != want[i].list || f.ExampleIndex != want[i].index || f.Cause != want[i].cause {
 			t.Errorf("fault %d = %+v, want %+v", i, f, want[i])
 		}
 		if f.Fix == "" {
@@ -137,7 +137,7 @@ func TestLoadRefusesBadStructureRules(t *testing.T) {
 				t.Fatalf("Load = %v, %v, want faults", rs, faults)
 			}
 			f := faults[0]
-			if f.Path != c.path || !strings.Contains(f.Cause, c.cause) || f.Fix == "" {
+			if pathOf(f) != c.path || !strings.Contains(f.Cause, c.cause) || f.Fix == "" {
 				t.Errorf("fault = %+v, want path %q and cause containing %q", f, c.path, c.cause)
 			}
 		})
