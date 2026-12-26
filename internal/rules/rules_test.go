@@ -1008,6 +1008,39 @@ func TestScanReportsSyntaxErrorSpans(t *testing.T) {
 	}
 }
 
+// Python requires a closing parenthesis in function parameters. Parser recovery
+// must produce a coverage notice even without an ERROR node; valid empty
+// parameters and empty string defaults must remain free of parse warnings.
+func TestScanReportsMissingParameterTokens(t *testing.T) {
+	rs := loadGood(t)
+	for _, tc := range []struct {
+		name, source string
+		invalid      bool
+	}{
+		{"incomplete function", "def broken(:\n", true},
+		{"function with a body", "def broken(arg:\n    pass\n", true},
+		{"async function", "async def broken(:\n    pass\n", true},
+		{"empty parameters", "def valid():\n    pass\n", false},
+		{"empty string default", "def valid(arg=''):\n    pass\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "function.py"), tc.source)
+			got, err := rs.Scan(context.Background(), dir, "", []string{"function.py"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.invalid {
+				if len(got.ParseErrors) != 1 || got.ParseErrors[0].File != "function.py" || got.ParseErrors[0].From != 1 {
+					t.Errorf("ParseErrors = %+v, want one span starting on line 1 of function.py", got.ParseErrors)
+				}
+			} else if len(got.ParseErrors) != 0 {
+				t.Errorf("ParseErrors = %+v, want none for valid Python", got.ParseErrors)
+			}
+		})
+	}
+}
+
 // writeRuleSet lays out a rules directory: files maps a path under dir to its text.
 func writeRuleSet(t *testing.T, files map[string]string) string {
 	t.Helper()

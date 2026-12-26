@@ -383,6 +383,7 @@ func TestPathImportScanReportsIncompleteTextCoverage(t *testing.T) {
 			{"syntax error with an import", "from app.orders import service\ndef broken(:\n    return (1,\n", "june/parse"},
 			{"syntax error without an import", "def broken(:\n    return (1,\n", "june/parse"},
 			{"syntax error with an opted-out created edge", "from app.orders import widgets  # june: ignore[FWD01] temporary boundary exception\ndef broken(:\n    return (1,\n", "june/parse"},
+			{"missing parameter token with an opted-out created edge", "from app.orders import widgets  # june: ignore[FWD01] temporary boundary exception\ndef broken(:\n", "june/parse"},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
