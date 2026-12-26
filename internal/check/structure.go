@@ -29,25 +29,36 @@ type structureVerdict struct {
 	legacy, checked int
 }
 
+// repoTree is the files that exist after the change and the paths it added and deleted, which structure and imports rules judge.
+// unlisted are directories whose entries cannot be listed.
+type repoTree struct {
+	files, unlisted []string
+	paths           pathChanges
+}
+
+// readTree reads the tree a git run already listed, or lists the worktree of a run that has no git scope.
+// A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func readTree(ctx context.Context, env Env, proj project, skip *excluder, sc scope) (repoTree, error) {
+	t := repoTree{files: sc.files, paths: sc.paths}
+	if t.files != nil {
+		return t, nil
+	}
+	var err error
+	t.files, t.unlisted, err = worktreeFiles(ctx, env, proj, skip, &t.paths)
+	return t, err
+}
+
 // judgeStructure evaluates the structure rules over the files that exist after the change and the paths it added or deleted.
 // Only changes below the working directory and outside the excluded paths count, as for every other rule.
 // A refusal is a complete "<cause>. Fix: <instruction>" sentence.
-func judgeStructure(ctx context.Context, env Env, proj project, legacy bool, sc scope, skip *excluder, rs *rules.RuleSet) (structureVerdict, error) {
+func judgeStructure(proj project, legacy bool, tree repoTree, skip *excluder, rs *rules.RuleSet) (structureVerdict, error) {
 	var v structureVerdict
-	files, paths := sc.files, sc.paths
-	var unlisted []string
-	if files == nil {
-		var err error
-		if files, unlisted, err = worktreeFiles(ctx, env, proj, skip, &paths); err != nil {
-			return v, err
-		}
-	}
 	// A path is in scope when it is below the working directory and no exclude or narrowing keeps it out.
 	inScope := func(p string) bool {
 		rel, ok := strings.CutPrefix(p, proj.prefix)
 		return ok && !skip.excluded(rel)
 	}
-	found, checked := rs.Structure(structurepkg.NewTree(files, unlisted), structurepkg.Changes{Added: paths.added, Deleted: paths.deleted, InScope: inScope})
+	found, checked := rs.Structure(structurepkg.NewTree(tree.files, tree.unlisted), structurepkg.Changes{Added: tree.paths.added, Deleted: tree.paths.deleted, InScope: inScope})
 	v.checked = checked
 	for _, f := range found {
 		d := diag.Diagnostic{

@@ -1,0 +1,17 @@
+id: LAYER01
+valid:
+  - files:
+      app/orders/routes.py: "from . import service"
+      app/orders/service.py: "from .models import Order"
+      app/orders/models.py: ""
+  - files: # another module's routes are not this service's routes
+      app/orders/service.py: "from app.payments import routes"
+      app/payments/routes.py: ""
+invalid:
+  - files:
+      app/orders/routes.py: ""
+      app/orders/service.py: "from .routes import router"
+    reports: [app/orders/service.py:1]
+  - files: # the same rule, absolute spelling
+      app/orders/routes.py: ""
+      app/orders/service.py: "from app.orders import routes"

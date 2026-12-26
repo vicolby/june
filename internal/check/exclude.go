@@ -28,6 +28,9 @@ type config struct {
 	Base string `yaml:"base"`
 	// Exclude lists path globs, relative to the directory that holds .june.
 	Exclude []string `yaml:"exclude"`
+	// Roots lists the directories, relative to the directory that holds .june, that absolute imports resolve against.
+	// None means the directory itself. They are never guessed from the layout of the repository.
+	Roots []string `yaml:"roots"`
 }
 
 // project is where june's own files live: the repository root, or the working directory outside git.
@@ -86,13 +89,38 @@ func findProject(ctx context.Context, env Env) (project, error) {
 			}
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			return project{}, refusef("%s is not a valid june config (%s). Fix: keep one YAML document whose keys are rules (a list of directories), base (a git ref) and exclude (a list of globs)", defaultConfig, strings.Join(strings.Fields(err.Error()), " "))
+			return project{}, refusef("%s is not a valid june config (%s). Fix: keep one YAML document whose keys are rules (a list of directories), base (a git ref), exclude (a list of globs) and roots (a list of directories)", defaultConfig, strings.Join(strings.Fields(err.Error()), " "))
+		}
+		if bad, ok := p.cfg.badRoot(); ok {
+			return project{}, refusef("%s is not a valid june config (the roots entry %q is not a directory inside the repository). Fix: write each root as a path relative to the directory that holds .june, such as src, or . for that directory itself", defaultConfig, bad)
 		}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
 		return project{}, refusef("%s cannot be read. Fix: make it a readable file", defaultConfig)
 	}
 	return p, nil
+}
+
+// badRoot is the first roots entry that does not name a directory below the directory that holds .june.
+func (c config) badRoot() (string, bool) {
+	for _, r := range c.Roots {
+		if r == "" || strings.TrimSpace(r) != r || filepath.IsAbs(r) || strings.HasPrefix(r, "/") || !isLocal(path.Clean(filepath.ToSlash(r))) {
+			return r, true
+		}
+	}
+	return "", false
+}
+
+// importRoots is the roots absolute imports resolve against, as repository-root directories: "." for the repository itself.
+func (p project) importRoots() []string {
+	roots := make([]string, 0, len(p.cfg.Roots))
+	for _, r := range p.cfg.Roots {
+		roots = append(roots, path.Clean(filepath.ToSlash(r)))
+	}
+	if len(roots) == 0 {
+		return []string{"."}
+	}
+	return roots
 }
 
 // rulesDirs is the rules directories for a run that named none: the config's, else .june/rules.

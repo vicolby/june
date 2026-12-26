@@ -1,0 +1,6 @@
+id: LAYER02
+kind: imports
+severity: error
+message: "app/core must not depend on a module. Fix: pass the value in as an argument, or move the code out of core."
+from: app/core/**
+allow: [app/core/**]

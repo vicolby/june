@@ -24,6 +24,7 @@ const (
 	codeEncoding = "june/encoding" // a file was not scanned because it is not readable as text
 	codeParse    = "june/parse"    // a touched line sits in a syntax error, so rules saw less than it seems
 	codeOptOut   = "june/opt-out"  // an opt-out comment is malformed and suppresses nothing
+	codeImports  = "june/imports"  // import statements resolved to nothing because a root is missing or wrong
 )
 
 // Env is a snapshot of the caller's environment. The rest of the process environment is still read:
@@ -114,7 +115,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	// A staged or ref run scans the post-image of its diff, which post holds until Change returns.
 	post := &postImage{}
 	defer func() { _ = post.Close() }()
-	touched, sc, err := findTouched(ctx, env, ci, req.Base, req.Changed, proj, gitOptions{skip: skip, ignoreSpace: req.IgnoreSpace, snapshot: rs.HasStructure()}, post)
+	touched, sc, err := findTouched(ctx, env, ci, req.Base, req.Changed, proj, gitOptions{skip: skip, ignoreSpace: req.IgnoreSpace, snapshot: rs.HasStructure() || rs.HasImports()}, post)
 	if err != nil {
 		return out.settle(ctx, err)
 	}
@@ -136,15 +137,35 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 		return out.settle(ctx, err)
 	}
 
-	var structure structureVerdict
-	if rs.HasStructure() {
-		if structure, err = judgeStructure(ctx, env, proj, req.Legacy, sc, skip, rs); err != nil {
+	var tree repoTree
+	if rs.HasStructure() || rs.HasImports() {
+		if tree, err = readTree(ctx, env, proj, skip, sc); err != nil {
 			return out.settle(ctx, err)
 		}
 	}
+	var structure structureVerdict
+	if rs.HasStructure() {
+		if structure, err = judgeStructure(proj, req.Legacy, tree, skip, rs); err != nil {
+			return out.settle(ctx, err)
+		}
+	}
+	var imported rules.ImportsScan
+	if rs.HasImports() {
+		imported, err = rs.Imports(ctx, rules.ImportsRequest{Root: root, At: proj.prefix, Files: files, Tree: tree.files, Roots: proj.importRoots()})
+		if err != nil {
+			var unreadable *rules.ReadError
+			if errors.As(err, &unreadable) {
+				err = refusef("changed file %s cannot be read. Fix: check its permissions", unreadable.File)
+			} else {
+				err = refusef("ast-grep failed while reading imports (%v). Fix: run ast-grep scan on the changed files to see why", err)
+			}
+			return out.settle(ctx, err)
+		}
+		scanned.Matches = mergeMatches(scanned.Matches, imported.Matches)
+	}
 
 	v := adjudicate(judgment{
-		scanned: scanned, touched: touched, files: files, structure: structure, scope: sc,
+		scanned: scanned, touched: touched, files: files, structure: structure, imports: imported, scope: sc,
 		excluded: excluded, legacy: req.Legacy, pullRequest: ci.pullRequest(),
 	})
 	if v.emptyPullRequest {
