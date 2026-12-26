@@ -278,7 +278,7 @@ rule:
           stopBy: end
 `
 
-// Skipped is a Python file Scan left out. File is the path as given to Scan and Reason says why, without the path.
+// Skipped is a Python file Scan or Imports left out. File is the path as given to the scan and Reason says why, without the path.
 type Skipped struct {
 	File   string
 	Reason string

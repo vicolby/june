@@ -1,4 +1,4 @@
-// Package check decides one change: which lines are touched, which findings land on them, and the exit code.
+// Package check decides one change: which lines and paths changed, which findings count, and the exit code.
 package check
 
 import (
@@ -39,7 +39,7 @@ type Request struct {
 	// Base is a git ref; the touched lines are those changed since its merge base with HEAD,
 	// worktree changes and untracked files included. It is exclusive with Changed: Change refuses the pair.
 	Base string
-	// Changed is the supplied touched-line list, one "path:7" or "path:7-12" per line.
+	// Changed is the supplied change list, one "path:7", "path:7-12", "path:added" or "path:deleted" per line.
 	Changed io.Reader
 	// Rules lists the rules directories, merged into one set; empty means the rules of .june/config.yml, else .june/rules.
 	// Default directories resolve from the repository root, or the working directory outside git.
@@ -53,7 +53,7 @@ type Request struct {
 	// Paths narrows the check to these files and directories, relative to the working directory; empty means everything.
 	// An absolute path, a path that does not exist, or a path outside the working directory is a refusal.
 	Paths []string
-	// Legacy also lists rule matches on untouched lines of the checked files, as information only.
+	// Legacy also lists violations outside the change's judgment scope as information only.
 	// They never change Exit; off by default.
 	Legacy bool
 	// IgnoreSpace treats a line whose only change is whitespace (git diff -w semantics) as untouched.

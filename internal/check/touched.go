@@ -115,7 +115,7 @@ func readTouched(proj project, r io.Reader, skip *excluder) (touchedSet, pathCha
 	return set, paths, nil
 }
 
-// parseStatusEntry reads "path:added" or "path:deleted", which tell structure rules that a path came or went.
+// parseStatusEntry reads "path:added" or "path:deleted", which tell structure and import rules that a path came or went.
 // Such a line has no line number, so parseEntry would refuse it.
 func parseStatusEntry(line string) (file, status string, ok bool) {
 	i := strings.LastIndex(line, ":")

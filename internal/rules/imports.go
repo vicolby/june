@@ -131,9 +131,10 @@ type ImportsScan struct {
 	// Matches are the findings, one per statement and rule, in the order Scan reports matches. File is relative to Root.
 	Matches []Match
 	// Judged lists the first line of every import statement of the files that at least one rule judged.
+	// Entries retain statement multiplicity when several statements share a line.
 	Judged []Position
 	// Created lists the first line of every statement that at least one rule judged and that has an edge the change
-	// created by a path: it resolved to another file before, or its importer is a new path. It may sit on an untouched line,
+	// created by a path: it resolves to a file it did not resolve to before, or its importer is a new path. It may sit on an untouched line,
 	// and in a file of Paths.Others.
 	Created []Position
 	// Missed lists the statements that resolved to no file but would resolve under another directory.
