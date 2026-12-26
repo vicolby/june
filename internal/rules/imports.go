@@ -155,7 +155,7 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 					meta := rs.meta[r.id]
 					out.Matches = append(out.Matches, Match{
 						File: f, Line: st.Line, Col: st.Col, Rule: r.id, Fails: r.fails,
-						Msg: "imports " + strings.Join(bad, ", ") + ". " + r.message, Authored: r.message + "\x00" + strings.Join(bad, "\n"),
+						Msg: importsText(r.rule, bad) + ". " + r.message, Authored: r.message + "\x00" + strings.Join(bad, "\n"),
 						Note: meta.note, URL: meta.url,
 					})
 				}
@@ -493,14 +493,23 @@ func verifyImports(e entry, found [][]exampleFinding, runErr error) []Fault {
 	return faults
 }
 
+// importsText says what a statement imports that the rule forbids: the targets, and for a boundary rule why they are out.
+func importsText(r *imports.Rule, targets []string) string {
+	text := "imports " + strings.Join(targets, ", ")
+	if why := r.Reason(targets); why != "" {
+		text += ", " + why
+	}
+	return text
+}
+
 // exampleFinding is a statement of an example that the rule reports.
 type exampleFinding struct {
 	Position
-	targets []string
+	text string // what the statement imports, as importsText says
 }
 
 func (f exampleFinding) detail() string {
-	return f.String() + " imports " + strings.Join(f.targets, ", ")
+	return f.String() + " " + f.text
 }
 
 func joinPositions(ps []Position) string {
@@ -561,7 +570,7 @@ func (rs *RuleSet) runExamples(ctx context.Context, entries []entry) ([][][]exam
 				for _, st := range statements[prefix+name] {
 					st.File = name
 					if bad := e.ix.rule.Violations(st, resolver.Resolve(st)); len(bad) > 0 {
-						out = append(out, exampleFinding{Position: Position{File: name, Line: st.Line}, targets: bad})
+						out = append(out, exampleFinding{Position: Position{File: name, Line: st.Line}, text: importsText(e.ix.rule, bad)})
 					}
 				}
 			}

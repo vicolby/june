@@ -464,11 +464,11 @@ func TestMalformedRootsRefuseTheConfig(t *testing.T) {
 
 func TestLaterKeysOfAnImportsRuleRefuseTheWholeRun(t *testing.T) {
 	t.Parallel()
-	env := layered(t, map[string]string{".june/rules/LAYER01.yml": layerRules[".june/rules/LAYER01.yml"] + "public: [__init__.py]\n"})
+	env := layered(t, map[string]string{".june/rules/LAYER01.yml": layerRules[".june/rules/LAYER01.yml"] + "among: app/{module}/\n"})
 	edit(t, env, "app/orders/service.py", "x = 2\n")
 	commit(t, env)
 	res := against(t, env, "main")
-	if res.Exit != 2 || !strings.Contains(string(res.Out), `rule LAYER01 has the key "public", which an imports rule does not read in this release. Fix: remove it`) {
+	if res.Exit != 2 || !strings.Contains(string(res.Out), `rule LAYER01 has the key "among", which an imports rule does not read in this release. Fix: remove it`) {
 		t.Errorf("Exit = %d, Out =\n%s", res.Exit, res.Out)
 	}
 }

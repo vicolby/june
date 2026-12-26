@@ -1,0 +1,32 @@
+id: API01
+valid:
+  - files: # a module may use all of its own files
+      app/orders/routes.py: "from . import service\nfrom .models import Order"
+      app/orders/service.py: ""
+      app/orders/models.py: ""
+  - files: # another module's package and service.py are its public API
+      app/orders/routes.py: "from app.payments import create_payment\nfrom app.payments.service import charge"
+      app/payments/__init__.py: ""
+      app/payments/service.py: ""
+  - files: # tests, main and the shared core are not judged
+      tests/test_orders.py: "from app.orders.models import Order"
+      app/main.py: "from app.orders.routes import router"
+      app/core/db.py: "from app.orders.models import Order"
+      app/orders/models.py: ""
+      app/orders/routes.py: ""
+invalid:
+  - files:
+      app/orders/routes.py: |
+        from . import service
+        from app.payments.models import Payment
+      app/orders/service.py: ""
+      app/payments/models.py: ""
+    reports: [app/orders/routes.py:2]
+  - files: # the same rule, a submodule imported by name
+      app/orders/routes.py: "from app.payments import models"
+      app/payments/__init__.py: ""
+      app/payments/models.py: ""
+  - files: # a sibling instance is outside, even from the package init
+      app/orders/__init__.py: "from ..payments.routes import router"
+      app/payments/routes.py: ""
+    reports: [app/orders/__init__.py:1]

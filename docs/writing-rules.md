@@ -147,7 +147,45 @@ invalid:
 - `allow` is the opposite list: `from: app/core/**` with `allow: [app/core/**]` makes any edge from core to another file of the repository a violation. Standard library and third-party imports are never edges, so they need no entry.
 - `ignores` spares an importer or a target (`ignores: [tests/**, app/main.py]`), and `skip: [type_checking, function_local, conditional]` leaves out the imports that do not run when the module is imported.
 - The examples resolve with the repository root as the only root. For a project whose packages live under `src/`, the example paths start with `src/` and an absolute import spells it too (`from src.app.orders import routes`); the real check uses `roots: [src]` from `.june/config.yml`.
+- A module's public API is the boundary form: `match` names the unit directory and `public` the entries, relative to it, that code outside the unit may import. `API01` below says "import another module only through its package or `service.py`". Imports inside one unit instance are never judged, and sibling modules count as outside each other.
 - A finding is one per statement, on its first line, so `# june: ignore[LAYER01] reason` goes on that line. A rule is never applied to an untouched line: an old violation needs no cleanup.
+
+```yaml
+# .june/rules/API01.yml
+id: API01
+kind: imports
+severity: error
+message: "Import another module only through its package or service.py. Fix: import from app.<module> or app.<module>.service, or export the name there."
+match: "app/{module}/"
+public: [__init__.py, service.py]
+ignores: [tests/**, app/main.py, app/core/**]
+```
+
+```yaml
+# .june/rules/rule-tests/API01-test.yml
+id: API01
+valid:
+  - files: # a module may use all of its own files
+      app/orders/routes.py: "from . import service\nfrom .models import Order"
+      app/orders/service.py: ""
+      app/orders/models.py: ""
+  - files: # another module's package and service.py are its public API
+      app/orders/routes.py: "from app.payments import create_payment\nfrom app.payments.service import charge"
+      app/payments/__init__.py: ""
+      app/payments/service.py: ""
+invalid:
+  - files:
+      app/orders/routes.py: "from app.payments.models import Payment"
+      app/payments/models.py: ""
+    reports: [app/orders/routes.py:1]
+  - files: # a submodule imported by name is the submodule, not an attribute of the package
+      app/orders/routes.py: "from app.payments import models"
+      app/payments/__init__.py: ""
+      app/payments/models.py: ""
+```
+
+- Quote `match`: `match: "app/{module}/"`. It takes literal names and whole-segment captures only; spare paths with `ignores`, such as tests, the file that wires the routers and the shared core. `public` entries are globs relative to the unit, so `[__init__.py, service.py, api/]` also opens the `api` directory.
+- Give an invalid example both spellings of the edge that matter: `from app.payments.models import Payment` and `from app.payments import models` resolve to the same file, while `from app.payments import create_payment` resolves to `app/payments/__init__.py`, which a rule that lists `__init__.py` allows.
 
 `june verify --rule LAYER01 --format json` reports a misbehaving example like any other: the examples file, the rule and `example` with its `list` and `index`. A valid example the rule reports names the first finding, such as `is reported by the rule (app/orders/service.py:1 imports app/orders/routes.py)`, and an invalid one whose `reports` disagrees names the `path:line` the rule did report.
 
@@ -195,8 +233,10 @@ Exit 0. Then it runs `june verify` for all rules, and `june --base main` to see 
 | `rule X has the key "fix", which june does not use` | Remove the key; put the correction in `message`. |
 | `rule X has a match "..." that ...` | A structure rule's `match` is a repository-root directory path of literal names and whole-segment `{name}` captures. |
 | `rule X has kind "...", which june does not accept` | `kind: structure` and `kind: imports` are the only `kind` values june reads; remove it for an ast-grep rule. |
-| `rule X has the key "match", which an imports rule does not read in this release` | An imports rule reads `from`, `forbid`, `allow`, `ignores` and `skip`; `match`, `public` and `among` are not read yet. |
-| `rule X has no from, so it names no importing files` or `has neither forbid nor allow, so it judges nothing` | An imports rule names the importing files in `from` and what they must not, or may only, import in `forbid` or `allow`. |
+| `rule X has the key "among", which an imports rule does not read in this release` | An imports rule reads `from`, `forbid`, `allow`, `match`, `public`, `ignores` and `skip`; `among` is not read yet. |
+| `rule X has neither from nor match, so it names no importing files` or `has neither forbid nor allow, so it judges nothing` | An edge rule names the importing files in `from` and what they must not, or may only, import in `forbid` or `allow`. A boundary rule uses `match` and `public` instead. |
+| `rule X has public but no match`, `has a match but no public, so it judges nothing`, `has match together with from ...` or `has an empty public` | The boundary form needs both `match` (the unit directory) and a non-empty `public` (its public entries), and none of `from`, `forbid` and `allow`. Write an edge rule and a boundary rule as two rules. |
+| `rule X has a match "..." with a { or } that is not a whole-segment {name} capture` or `has a public entry "..." that is not a valid glob` | Write a capture as a whole segment such as `app/{module}/`, and `public` entries as globs relative to the unit without captures. |
 | `rule X has a forbid entry "..." that uses the capture {name}, which from does not capture` | A `{name}` in `forbid` or `allow` must be a whole-segment capture in `from`. |
 | `rule X invalid example #N (...) is not reported by the rule` | The files of an imports example do not produce a finding: check that the importer matches `from`, that the target file is in `files`, and that the import is spelled so it resolves. |
 | `rule X has a forbid entry "..." that is not one file name` | A `forbid` entry is the exact name of a file, such as `utils.py`: not a path (`"a/b.py"`), not a directory (`"legacy/"`), and without wildcards (`*`, `?`, `[`, `]`, `\`). An empty `forbid` list is refused too. |

@@ -75,8 +75,8 @@ func TestLoadImportsRuleBesideOrdinaryAndStructureRules(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesTheKeysOfLaterSlicesByName(t *testing.T) {
-	for _, key := range []string{"match", "public", "among"} {
+func TestLoadRefusesTheKeyOfALaterSliceByName(t *testing.T) {
+	for _, key := range []string{"among"} {
 		files := layerFiles()
 		files["LAYER01.yml"] = layerRule + key + ": app/{module}/\n"
 		faults := faultsOf(t, files)
@@ -98,7 +98,7 @@ func TestLoadRefusesAnUnknownKeyOfAnImportsRuleByName(t *testing.T) {
 
 func TestLoadRefusesAMalformedImportsRuleByName(t *testing.T) {
 	cases := []struct{ name, rule, cause string }{
-		{"no from", strings.Replace(layerRule, "from: app/{module}/service.py\n", "", 1), "rule LAYER01 has no from, so it names no importing files"},
+		{"no from", strings.Replace(layerRule, "from: app/{module}/service.py\n", "", 1), "rule LAYER01 has neither from nor match, so it names no importing files"},
 		{"neither forbid nor allow", strings.Replace(layerRule, "forbid: [\"app/{module}/routes.py\"]\n", "", 1), "rule LAYER01 has neither forbid nor allow, so it judges nothing"},
 		{"a capture from does not bind", strings.Replace(layerRule, "app/{module}/routes.py", "app/{other}/routes.py", 1), "rule LAYER01 has a forbid entry \"app/{other}/routes.py\" that uses the capture {other}, which from does not capture"},
 	}
@@ -515,5 +515,218 @@ func TestImportsNamesWhereAnUnresolvedImportWouldResolve(t *testing.T) {
 	req.Roots = []string{"src"}
 	if res, err = rs.Imports(context.Background(), req); err != nil || len(res.Missed) != 0 || len(res.Matches) != 1 {
 		t.Errorf("with the root set: Imports = %+v, %v, want the finding and no hint", res, err)
+	}
+}
+
+const apiRule = `id: API01
+kind: imports
+severity: error
+message: "Import another module only through its package or service.py. Fix: import from app.<module> or app.<module>.service, or export the name there."
+note: Modules talk through their public API.
+match: "app/{module}/"
+public: [__init__.py, service.py]
+ignores: [tests/**, app/main.py, app/core/**]
+`
+
+const apiExamples = `id: API01
+valid:
+  - files:
+      app/orders/routes.py: "from . import service\nfrom .models import Order"
+      app/orders/service.py: ""
+      app/orders/models.py: ""
+  - files:
+      app/orders/routes.py: "from app.payments import create_payment\nfrom app.payments.service import charge"
+      app/payments/__init__.py: ""
+      app/payments/service.py: ""
+  - files:
+      tests/test_orders.py: "from app.orders.models import Order"
+      app/orders/models.py: ""
+invalid:
+  - files:
+      app/orders/routes.py: "x = 1\nfrom app.payments.models import Payment"
+      app/payments/models.py: ""
+    reports: [app/orders/routes.py:2]
+  - files:
+      app/orders/routes.py: "from app.payments import models"
+      app/payments/__init__.py: ""
+      app/payments/models.py: ""
+`
+
+func apiFiles() map[string]string {
+	return map[string]string{"API01.yml": apiRule, "rule-tests/API01-test.yml": apiExamples}
+}
+
+func TestLoadBoundaryRuleCountsItAndItsExamples(t *testing.T) {
+	rs, faults := loadDir(t, apiFiles())
+	if len(faults) != 0 || rs == nil {
+		t.Fatalf("Load = %v, %v, want a rule set", rs, faults)
+	}
+	if rs.Rules() != 1 || rs.Examples() != 5 || !rs.HasImports() || rs.HasStructure() {
+		t.Errorf("Rules, Examples, HasImports, HasStructure = %d, %d, %v, %v, want 1, 5, true, false", rs.Rules(), rs.Examples(), rs.HasImports(), rs.HasStructure())
+	}
+}
+
+func TestLoadRefusesAMalformedBoundaryRuleByName(t *testing.T) {
+	cases := []struct{ name, rule, cause string }{
+		{"public without match", strings.Replace(apiRule, "match: \"app/{module}/\"\n", "", 1), "rule API01 has public but no match, so there is no unit for it to describe"},
+		{"match without public", strings.Replace(apiRule, "public: [__init__.py, service.py]\n", "", 1), "rule API01 has a match but no public, so it judges nothing"},
+		{"match with from", apiRule + "from: app/**\n", "rule API01 has match together with from, which is two forms of one rule"},
+		{"match with forbid and allow", apiRule + "forbid: [app/infra/]\nallow: [app/core/]\n", "rule API01 has match together with forbid and allow, which is two forms of one rule"},
+		{"an empty public", strings.Replace(apiRule, "public: [__init__.py, service.py]", "public: []", 1), "rule API01 has an empty public, which would do nothing"},
+		{"a capture that is not a whole segment", strings.Replace(apiRule, "app/{module}/", "app/x{module}/", 1), "rule API01 has a match \"app/x{module}/\" with a { or } that is not a whole-segment {name} capture"},
+		{"an invalid glob", strings.Replace(apiRule, "[__init__.py, service.py]", "[\"[\"]", 1), "rule API01 has a public entry \"[\" that is not a valid glob"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			files := apiFiles()
+			files["API01.yml"] = c.rule
+			faults := faultsOf(t, files)
+			if len(faults) != 1 || faults[0].Cause != c.cause || faults[0].Fix == "" || faults[0].Rule != "API01" {
+				t.Errorf("faults = %+v, want one with the cause %q and a fix", faults, c.cause)
+			}
+		})
+	}
+}
+
+func TestLoadNamesEveryMisbehavingBoundaryExample(t *testing.T) {
+	examples := `id: API01
+valid:
+  - files:
+      app/orders/routes.py: "from app.payments.models import Payment"
+      app/payments/models.py: ""
+invalid:
+  - files:
+      app/orders/routes.py: "from app.payments.service import charge"
+      app/payments/service.py: ""
+  - files:
+      app/orders/routes.py: "x = 1\nfrom app.payments.models import Payment"
+      app/payments/models.py: ""
+    reports: [app/orders/routes.py:1]
+`
+	files := apiFiles()
+	files["rule-tests/API01-test.yml"] = examples
+	faults := faultsOf(t, files)
+	if len(faults) != 3 {
+		t.Fatalf("faults = %+v, want one per misbehaving example", faults)
+	}
+	wants := []string{
+		"rule API01 valid example #1 (app/orders/routes.py, app/payments/models.py) is reported by the rule (app/orders/routes.py:1 imports app/payments/models.py, outside the public API of app/payments/ (__init__.py, service.py))",
+		"rule API01 invalid example #1 (app/orders/routes.py, app/payments/service.py) is not reported by the rule",
+		"rule API01 invalid example #2 (app/orders/routes.py, app/payments/models.py) is reported at app/orders/routes.py:2, but its reports names app/orders/routes.py:1",
+	}
+	for i, want := range wants {
+		if faults[i].Cause != want {
+			t.Errorf("fault %d = %q, want %q", i+1, faults[i].Cause, want)
+		}
+	}
+}
+
+// boundarySet loads the API01 rule with the extra lines added to the rule.
+func boundarySet(t *testing.T, extra string) *rules.RuleSet {
+	t.Helper()
+	files := apiFiles()
+	files["API01.yml"] = apiRule + extra
+	rs, faults := loadDir(t, files)
+	if len(faults) != 0 {
+		t.Fatalf("Load = %+v", faults)
+	}
+	return rs
+}
+
+var ordersTree = []string{
+	"app/__init__.py", "app/main.py", "app/core/db.py",
+	"app/orders/__init__.py", "app/orders/routes.py", "app/orders/service.py", "app/orders/models.py",
+	"app/payments/__init__.py", "app/payments/routes.py", "app/payments/service.py", "app/payments/models.py",
+	"tests/test_orders.py",
+}
+
+func TestImportsBoundaryFindingCarriesTheWordsOfTheRule(t *testing.T) {
+	rs := boundarySet(t, "")
+	root := tree(t, map[string]string{"app/orders/routes.py": "import os\nfrom app.payments import models, create_payment\n"})
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{Root: root, Files: []string{"app/orders/routes.py"}, Tree: ordersTree})
+	if err != nil || len(res.Matches) != 1 {
+		t.Fatalf("Imports = %+v, %v, want one match", res, err)
+	}
+	m := res.Matches[0]
+	const msg = "Import another module only through its package or service.py. Fix: import from app.<module> or app.<module>.service, or export the name there."
+	want := "imports app/payments/models.py, outside the public API of app/payments/ (__init__.py, service.py). " + msg
+	if m.Msg != want || m.Line != 2 || m.Col != 1 || m.Rule != "API01" || !m.Fails || m.Note != "Modules talk through their public API." {
+		t.Errorf("match = %+v, want the message %q", m, want)
+	}
+}
+
+func TestImportsBoundaryJudgesPublicEntriesAndTheirOwnUnit(t *testing.T) {
+	rs := boundarySet(t, "")
+	cases := []struct {
+		name, file, source string
+		want               []string
+	}{
+		{"the package init", "app/orders/routes.py", "from app.payments import create_payment\n", nil},
+		{"a public submodule", "app/orders/routes.py", "from app.payments import service\nimport app.payments.service\n", nil},
+		{"a non-public submodule by from import", "app/orders/routes.py", "from app.payments import models\n", []string{"1:1"}},
+		{"a non-public submodule by dotted import", "app/orders/routes.py", "import app.payments.models as m\n", []string{"1:1"}},
+		{"a non-public module by relative import", "app/orders/routes.py", "from ..payments.models import Payment\n", []string{"1:1"}},
+		{"the own unit", "app/orders/routes.py", "from . import models\nfrom .service import x\nimport app.orders.models\n", nil},
+		{"a sibling instance", "app/orders/__init__.py", "from app.payments.routes import router\n", []string{"1:1"}},
+		{"two statements, one offending", "app/orders/routes.py", "from app.payments import service\nfrom app.payments.routes import r\n", []string{"2:1"}},
+		{"an external import", "app/orders/routes.py", "import fastapi\nfrom typing import Any\n", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := tree(t, map[string]string{c.file: c.source})
+			res, err := rs.Imports(context.Background(), rules.ImportsRequest{Root: root, Files: []string{c.file}, Tree: ordersTree})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, m := range res.Matches {
+				got = append(got, strconv.Itoa(m.Line)+":"+strconv.Itoa(m.Col))
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("flagged = %v, want %v for\n%s", got, c.want, c.source)
+			}
+		})
+	}
+}
+
+func TestImportsBoundaryIgnoresSpareTestsMainAndCore(t *testing.T) {
+	rs := boundarySet(t, "")
+	root := tree(t, map[string]string{
+		"tests/test_orders.py": "from app.orders.models import Order\n",
+		"app/main.py":          "from app.orders.routes import router\n",
+		"app/core/db.py":       "from app.orders.models import Order\n",
+		"app/orders/routes.py": "from app.core.db import connect\n",
+		"scripts/seed.py":      "from app.orders.models import Order\n",
+	})
+	tr := append([]string{"scripts/seed.py"}, ordersTree...)
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{Root: root, Files: []string{"tests/test_orders.py", "app/main.py", "app/core/db.py", "app/orders/routes.py", "scripts/seed.py"}, Tree: tr})
+	if err != nil || len(res.Matches) != 1 || res.Matches[0].File != "scripts/seed.py" {
+		t.Errorf("Imports = %+v, %v, want only scripts/seed.py flagged", res.Matches, err)
+	}
+	if want := []rules.Position{{File: "app/orders/routes.py", Line: 1}, {File: "scripts/seed.py", Line: 1}}; !slices.Equal(res.Judged, want) {
+		t.Errorf("Judged = %v, want %v: ignored importers are not judged", res.Judged, want)
+	}
+}
+
+func TestImportsBoundarySkipWorksAsInEdgeRules(t *testing.T) {
+	rs := boundarySet(t, "skip: [type_checking]\n")
+	root := tree(t, map[string]string{"app/orders/routes.py": "if TYPE_CHECKING:\n    from app.payments.models import Payment\nfrom app.payments.routes import r\n"})
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{Root: root, Files: []string{"app/orders/routes.py"}, Tree: ordersTree})
+	if err != nil || len(res.Matches) != 1 || res.Matches[0].Line != 3 {
+		t.Errorf("Imports = %+v, %v, want only line 3", res.Matches, err)
+	}
+}
+
+func TestImportsBoundaryAndEdgeRulesRunTogether(t *testing.T) {
+	files := layerFiles()
+	files["API01.yml"], files["rule-tests/API01-test.yml"] = apiRule, apiExamples
+	rs, faults := loadDir(t, files)
+	if len(faults) != 0 {
+		t.Fatalf("Load = %+v", faults)
+	}
+	root := tree(t, map[string]string{"app/orders/service.py": "from app.orders import routes\nfrom app.payments import models\n"})
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{Root: root, Files: []string{"app/orders/service.py"}, Tree: ordersTree})
+	if err != nil || len(res.Matches) != 2 || res.Matches[0].Rule != "LAYER01" || res.Matches[1].Rule != "API01" {
+		t.Errorf("Imports = %+v, %v, want a LAYER01 finding on line 1 and an API01 finding on line 2", res.Matches, err)
 	}
 }

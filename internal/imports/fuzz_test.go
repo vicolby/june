@@ -9,7 +9,9 @@ import (
 
 func FuzzParse(f *testing.F) {
 	for _, seed := range []string{
-		layer01, layer02,
+		layer01, layer02, api01,
+		"kind: imports\nmatch: \"{a}/{b}/\"\npublic: [__init__.py, \"api/\", \"**/*.py\"]\nskip: [conditional]\n",
+		"match: [\npublic: {}\n",
 		"kind: imports\nfrom: app/**\nforbid: [app/infra/]\nignores: [tests/**]\nskip: [type_checking]\n",
 		"kind: imports\nfrom: \"app/{a}/{b}/x.py\"\nallow: [\"app/{b}/\"]\n",
 		"from: [",
@@ -32,7 +34,7 @@ func FuzzParse(f *testing.F) {
 		// A parsed rule judges any statement without panicking.
 		st := imports.Statement{File: "app/orders/service.py", Line: 1, Col: 1}
 		r.Judges(st.File)
-		r.Violations(st, []string{"app/orders/routes.py", "app/infra/db.py", st.File})
+		r.Reason(r.Violations(st, []string{"app/orders/routes.py", "app/infra/db.py", "app/payments/models.py", st.File}))
 	})
 }
 
