@@ -102,7 +102,7 @@ func gitStructure(ctx context.Context, env Env, r gitRange) (files []string, pat
 	if r.staged {
 		args = append(args, "--cached")
 	}
-	args = append(args, "--raw", "--diff-filter=ADT", "-z", "--no-renames", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", r.mergeBase)
+	args = append(args, "--raw", "--diff-filter=ADT", "-z", "--no-renames", "--ignore-submodules=none", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", r.mergeBase)
 	if r.toRef != "" {
 		args = append(args, r.toRef)
 	}

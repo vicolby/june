@@ -1360,3 +1360,32 @@ func TestContentOnlyCheckDoesNotDiscoverStructureSnapshot(t *testing.T) {
 		t.Errorf("structure check enumerated %d base trees, want 1", listed)
 	}
 }
+
+func TestSubmoduleIgnoreSettingsDoNotHideAGitlink(t *testing.T) {
+	t.Parallel()
+	env := repo(t, map[string]string{
+		".june/rules/FLAT01.yml": `id: FLAT01
+kind: structure
+severity: error
+message: "The app folder holds python files only. Fix: move the entry out."
+match: app/
+allow: ["*.py"]
+extra: error
+`,
+		".june/rules/rule-tests/FLAT01-test.yml": "id: FLAT01\nvalid: [[app/main.py]]\ninvalid: [[app/main.py, app/vendored/x.txt]]\n",
+		"app/main.py":                            "x = 1\n",
+	})
+	git(t, env.Dir, "config", "diff.ignoreSubmodules", "all")
+	git(t, env.Dir, "config", "submodule.vendored.ignore", "all")
+	nested := filepath.Join(env.Dir, "app", "vendored") // a real nested repository, as git submodule add leaves
+	write(t, filepath.Join(nested, "lib.txt"), "x\n")
+	git(t, nested, "init", "-q", "-b", "main")
+	git(t, nested, "-c", "user.name=june", "-c", "user.email=june@example.com", "-c", "commit.gpgsign=false", "add", "-A")
+	git(t, nested, "-c", "user.name=june", "-c", "user.email=june@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "nested")
+	git(t, env.Dir, "add", "app/vendored")
+	git(t, env.Dir, "commit", "-q", "-m", "gitlink")
+	res := against(t, env, "main")
+	if res.Exit != 1 || !strings.Contains(string(res.Out), "app/vendored:1:1: FLAT01 unexpected app/vendored/.") {
+		t.Errorf("Exit = %d, Out =\n%s\nwant the added gitlink reported although git is set to ignore submodule changes", res.Exit, res.Out)
+	}
+}
