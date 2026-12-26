@@ -117,7 +117,7 @@ func (v *verdict) unreadableFiles(skipped []rules.Skipped) map[string]bool {
 
 // optOuts reports each opt-out on a touched line and decides which sites it suppresses.
 // An opt-out covers a line with exactly one match of its rule. optedOut holds the sites it suppresses on touched lines;
-// legacyOptedOut holds those on untouched lines, where a valid opt-out hides the legacy match silently.
+// legacyOptedOut holds those on untouched lines, where a valid opt-out silently suppresses legacy and path-created matches.
 func (v *verdict) optOuts(j judgment) (optedOut, legacyOptedOut map[site]bool) {
 	found := map[site]int{} // matches per line and rule
 	for _, m := range j.scanned.Matches {
@@ -204,7 +204,7 @@ func (v *verdict) parseNotices(j judgment) {
 	}
 }
 
-// importNotices counts the touched import statements the imports rules judged and says when a root probably hides edges:
+// importNotices counts judged statements on touched lines or with path-created edges and says when a root probably hides edges:
 // a configured root that holds no file, and imports that would resolve under a directory that is not a root. They are warnings
 // and never change the exit, since an edge june cannot see only costs a finding. Each is placed on the first statement it concerns.
 func (v *verdict) importNotices(j judgment) {

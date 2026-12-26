@@ -21,8 +21,8 @@ const defaultRules = ".june/rules"
 
 // june's own diagnostic codes. They sit in the namespace the rules package keeps from rule ids, so a user's rule can never share one.
 const (
-	codeEncoding = "june/encoding" // a file was not scanned because it is not readable as text
-	codeParse    = "june/parse"    // a touched line sits in a syntax error, so rules saw less than it seems
+	codeEncoding = "june/encoding" // a file was left out of the scan
+	codeParse    = "june/parse"    // a syntax error limits coverage of touched lines or the expanded import scan
 	codeOptOut   = "june/opt-out"  // an opt-out comment is malformed and suppresses nothing
 	codeImports  = "june/imports"  // import statements resolved to nothing because a root is missing or wrong
 )

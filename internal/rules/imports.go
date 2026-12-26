@@ -119,7 +119,7 @@ type PathChange struct {
 	// Before is the repository-root path of every file that existed before the change.
 	Before []string
 	// Others are files, relative to Root like Files, whose lines the change did not touch. Their statements are read
-	// to find created edges; only those edges and coverage notices are reported, never legacy findings.
+	// to find created edges. Matches retain existing violations for opt-out cardinality; the caller omits their legacy listings.
 	Others  []string
 	Skipped []Skipped
 }
@@ -144,7 +144,7 @@ type ImportsScan struct {
 
 // Imports judges the import statements of the files with every imports rule. It reads only the files a rule judges and
 // every statement of them, so the caller can tell the lines a change touched from the lines it did not. A file that cannot
-// be read as text is left out here, as Scan reports it. A changed file that cannot be read at all is a ReadError.
+// be read as text is left out and returned in Skipped. A changed file that cannot be read at all is a ReadError.
 //
 // With req.Paths it also reads the files of Others and resolves every statement against the tree before the change. An
 // edge is (importer path, statement, target): one that the tree before did not have, because its importer is a new path
