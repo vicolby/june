@@ -12,8 +12,8 @@ Guidelines written as prose get skimmed, argued over and forgotten. june turns t
 ## Features
 
 - **Code rules.** [ast-grep](https://ast-grep.github.io) patterns judged only on the lines a change touches: no cleanup of untouched code, no baseline file.
-- **Structure rules.** Required, allowed, unexpected and banned files and folders (`forbid: ["utils.py"]` bans a file name at any depth), judged when a change adds, renames or deletes a path under them.
-- **Import rules.** Layer boundaries and a module's public API, resolved by june against the file tree, with moved, added and deleted files also judged. See [import rules](docs/reference.md#import-rules).
+- **Structure rules.** Required, allowed and unexpected files and folders, plus file-name bans at any depth (`forbid: ["utils.py"]`), judged when a change adds, renames or deletes a path. See [structure rules](docs/reference.md#structure-rules).
+- **Import rules.** Layer boundaries and a module's public API (`match` and `public`), resolved by june against the file tree, including imports affected by moved, added or deleted files. See [import rules](docs/reference.md#import-rules).
 - **Your own rules.** Your team's guidelines as YAML rule files.
 - **Rules are verified.** A rule whose passing and failing examples misbehave is refused.
 - **Same verdict everywhere.** No network, no model: the same input gives the same result locally, in GitHub Actions and in GitLab CI.
