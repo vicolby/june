@@ -100,6 +100,111 @@ func TestWithoutAmongTheNodesAreFiles(t *testing.T) {
 	expect(t, against(t, env, "main"), 1, cycleLine("app/orders/service.py", "app/orders/service.py -> app/payments/service.py -> app/orders/service.py")+cycleLine("app/payments/service.py", "app/payments/service.py -> app/orders/service.py -> app/payments/service.py"))
 }
 
+func TestNarrowedCycleChecksKeepDependenciesOutsideTheSelectedPath(t *testing.T) {
+	t.Parallel()
+	for _, nodes := range []struct{ name, among, cycle string }{
+		{"files", "", "app/orders/extra.py -> app/payments/service.py -> app/orders/extra.py"},
+		{"modules", amongModules, "app/orders -> app/payments -> app/orders"},
+	} {
+		for _, change := range []string{"import", "path"} {
+			for _, scope := range []string{"worktree", "staged", "refs", "lines"} {
+				t.Run(nodes.name+"/"+change+"/"+scope, func(t *testing.T) {
+					t.Parallel()
+					const importer = "app/orders/extra.py"
+					const dependency = "app/payments/service.py"
+					files := map[string]string{dependency: "from app.orders import extra\n"}
+					if change == "import" {
+						files[importer] = ""
+					}
+					env := cycled(t, nodes.among, files)
+					edit(t, env, importer, "from app.payments import service\n")
+					req := check.Request{Paths: []string{importer}}
+					switch scope {
+					case "worktree":
+						req.Base = "main"
+					case "staged":
+						git(t, env.Dir, "add", "-A")
+						env = hook(env, nil)
+						edit(t, env, dependency, "x = 1\n")
+					case "refs":
+						commit(t, env)
+						env = hook(env, map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"})
+						edit(t, env, dependency, "x = 1\n")
+					case "lines":
+						list := importer + ":1\n"
+						if change == "path" {
+							list += importer + ":added\n"
+						}
+						req.Changed = strings.NewReader(list)
+					}
+					res := runJune(t, env, req)
+					expect(t, res, 1, cycleLine(importer, nodes.cycle))
+					if got := summaryOf(res); !strings.Contains(got, "; imports: 1 statement checked;") {
+						t.Errorf("summary = %q, want only the selected statement counted", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestNarrowedCycleChecksRespectExplicitExclusions(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"import", "path"} {
+		for _, source := range []string{"flag", "config"} {
+			t.Run(change+"/"+source, func(t *testing.T) {
+				t.Parallel()
+				const importer = "app/orders/extra.py"
+				const dependency = "app/payments/service.py"
+				files := map[string]string{dependency: "from app.orders import extra\n"}
+				if change == "import" {
+					files[importer] = ""
+				}
+				env := cycled(t, "", files)
+				edit(t, env, importer, "from app.payments import service\n")
+				req := check.Request{Base: "main", Paths: []string{"app/orders"}}
+				if source == "flag" {
+					req.Exclude = []string{dependency}
+				} else {
+					edit(t, env, ".june/config.yml", "exclude: ["+dependency+"]\n")
+				}
+				expect(t, runJune(t, env, req), 0, "")
+			})
+		}
+	}
+}
+
+func TestNarrowedCycleChecksDoNotJudgeOtherImportRulesOutsideTheSelectedPath(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"import", "path"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{
+				"app/orders/extra.py": "",
+				"app/core/db.py":      "from app.orders import widgets\n",
+			}
+			for _, rules := range []map[string]string{cycleRules(""), widgetRule} {
+				for name, body := range rules {
+					files[name] = body
+				}
+			}
+			if change == "import" {
+				files["app/orders/widgets.py"] = "W = 1\n"
+			}
+			env := repo(t, files)
+			if change == "path" {
+				edit(t, env, "app/orders/widgets.py", "W = 1\n")
+			}
+			edit(t, env, "app/orders/extra.py", "from app.core import db\n")
+			res := runJune(t, env, check.Request{Base: "main", Paths: []string{"app/orders/extra.py"}, Legacy: true})
+			expect(t, res, 0, "")
+			if got := summaryOf(res); !strings.Contains(got, "; imports: 1 statement checked;") {
+				t.Errorf("summary = %q, want only the selected statement counted", got)
+			}
+		})
+	}
+}
+
 func TestACycleThroughAnInitReExportIsFound(t *testing.T) {
 	t.Parallel()
 	// orders/__init__.py re-exports from service.py, and the service imports the name back from the package.

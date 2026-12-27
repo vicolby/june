@@ -115,6 +115,7 @@ type ImportsRequest struct {
 	// with a trailing slash, "" when it is the root. Files are slash-separated paths relative to Root.
 	Root, At string
 	Files    []string
+	InScope  func(file string) bool
 	// Tree is the repository-root path of every file that exists after the change; it is what imports resolve against.
 	Tree []string
 	// Roots are the repository-root directories absolute imports resolve against; none means the repository root.
@@ -179,8 +180,9 @@ type ImportsScan struct {
 // Created set, and the caller fails it on its own line, touched or not.
 func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan, error) {
 	python := func(f string) bool { return filepath.Ext(f) == pythonExtension }
+	inScope := func(f string) bool { return req.InScope == nil || req.InScope(f) }
 	edgeJudged := func(f string) bool {
-		return python(f) && slices.ContainsFunc(rs.imports, func(r importsRule) bool { return r.rule.Judges(req.At + f) })
+		return inScope(f) && python(f) && slices.ContainsFunc(rs.imports, func(r importsRule) bool { return r.rule.Judges(req.At + f) })
 	}
 	graphJudged := func(f string) bool {
 		return python(f) && slices.ContainsFunc(rs.cycles, func(r cyclesRule) bool { return !r.rule.Ignored(req.At + f) })
@@ -284,6 +286,12 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 	for _, f := range all {
 		for _, st := range statements[f] {
 			targets := resolver.Resolve(st)
+			if graph {
+				links = append(links, imports.Link{Statement: st, Targets: targets})
+			}
+			if !inScope(f) {
+				continue
+			}
 			var created []string
 			if before != nil {
 				created = createdEdges(st, targets, before, existed)
@@ -307,7 +315,6 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 				})
 			}
 			if graph {
-				links = append(links, imports.Link{Statement: st, Targets: targets})
 				graphed = append(graphed, seen{f, st, targets, created, changed[f]})
 			}
 			judged = judged || slices.ContainsFunc(rs.cycles, func(r cyclesRule) bool { return !r.rule.Ignored(st.File) && !r.rule.Skips(st) })

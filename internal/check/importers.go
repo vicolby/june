@@ -41,6 +41,7 @@ func judgeImports(ctx context.Context, env Env, rs *rules.RuleSet, proj project,
 	imported, err := rs.Imports(ctx, rules.ImportsRequest{
 		Root: root, At: proj.prefix, Files: files, Tree: tree.files, Roots: proj.importRoots(), Paths: change,
 		Touched: touched.has, Legacy: legacy, Rest: unchanged,
+		InScope: func(f string) bool { return !skip.outside(f) },
 	})
 	if err != nil {
 		return rules.ImportsScan{}, importsFailure(err, "reading imports")
@@ -118,7 +119,7 @@ func unchangedPython(ctx context.Context, env Env, proj project, skip *excluder,
 	for _, p := range tree.files {
 		rel, ok := strings.CutPrefix(p, proj.prefix)
 		rel = strings.TrimSuffix(rel, "/")
-		if ok && path.Ext(rel) == ".py" && !changed[rel] && !skip.excluded(rel) {
+		if ok && path.Ext(rel) == ".py" && !changed[rel] && !skip.matched(rel) {
 			others = append(others, rel)
 		}
 	}
