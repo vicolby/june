@@ -123,8 +123,8 @@ type ImportsRequest struct {
 	// Paths is set only when the change added, renamed or deleted a .py path. Imports then also finds the edges that
 	// path change created, whatever line they sit on.
 	Paths *PathChange
-	// Touched reports whether the change touched a line of one of Files, which is relative to Root like they are. A cycles
-	// rule reads the whole repository only when the change touches an import statement or a .py path. Without Touched no line is touched.
+	// Touched reports whether the change touched a line of one of Files, which is relative to Root like they are.
+	// Without Touched no line is touched.
 	Touched func(file string, line int) bool
 	// Legacy asks for the cycles that the change did not touch, through the statements of Files, which needs the whole repository read.
 	Legacy bool
@@ -400,6 +400,8 @@ type cycleMatch struct {
 	message   string
 }
 
+// Description returns the message and its authored fingerprint text. Cycle descriptions are rendered on demand so
+// unreported matches retained for opt-out cardinality do not construct return paths.
 func (m Match) Description() (string, string) {
 	if m.cycle == nil {
 		return m.Msg, m.Authored

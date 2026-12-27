@@ -189,7 +189,7 @@ func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 	}
 }
 
-// parseNotices warns once per file whose touched line sits inside a syntax error, or whose imports were checked for path-caused edges.
+// parseNotices warns once per file whose touched line sits inside a syntax error, or whose file was part of an expanded import scan.
 func (v *verdict) parseNotices(j judgment) {
 	warned := map[string]bool{}
 	for _, pe := range j.scanned.ParseErrors {

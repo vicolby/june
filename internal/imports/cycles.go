@@ -107,7 +107,7 @@ func (r *CycleRule) Skips(st Statement) bool {
 	return r.skip[SkipTypeChecking] && st.TypeChecking || r.skip[SkipFunctionLocal] && st.Local || r.skip[SkipConditional] && st.Conditional
 }
 
-// Node is the node of the graph that holds the file: the file itself, or without among its unit directory, as in
+// Node is the node of the graph that holds the file: the file itself, or with among its unit directory, as in
 // app/orders. A file outside every unit is no node, so it has no edges.
 func (r *CycleRule) Node(file string) (string, bool) {
 	if !r.hasUnits {
