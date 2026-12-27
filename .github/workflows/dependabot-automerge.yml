@@ -1,6 +1,6 @@
 name: Dependabot auto-merge
 
-# Policy: Dependabot PRs for Go modules (gomod) with a patch or minor update are set to auto-merge
+# Policy: Dependabot PRs for Go modules (go_modules) with a patch or minor update are set to auto-merge
 # once the required checks of the ruleset pass. Major updates and GitHub Actions updates stay manual.
 # This job never checks out or runs code from the PR, since pull_request_target runs with write access.
 on:
@@ -21,7 +21,7 @@ jobs:
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - name: Enable auto-merge
         if: >-
-          steps.metadata.outputs.package-ecosystem == 'gomod' &&
+          steps.metadata.outputs.package-ecosystem == 'go_modules' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor')
         env:
