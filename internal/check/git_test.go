@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vicolby/june/internal/check"
 )
@@ -61,6 +62,48 @@ func refused(t *testing.T, res check.Result, out string) {
 }
 
 const old = "def f(a=[]): pass\n"
+
+func TestGitScopeOverlayPreservesRacyEdits(t *testing.T) {
+	t.Parallel()
+	for _, overlay := range []string{"untracked", "assume-unchanged", "skip-worktree", "exclusion"} {
+		t.Run(overlay, func(t *testing.T) {
+			t.Parallel()
+			env := repo(t, map[string]string{"app.py": "def f(a=()): pass\n", "other.py": "x = 1\n"})
+			// Simulate a filesystem whose stat data cannot distinguish a same-size edit.
+			// Git must still read a file as new as its index rather than trust the cache.
+			git(t, env.Dir, "config", "core.trustctime", "false")
+			git(t, env.Dir, "config", "core.checkStat", "minimal")
+			name := filepath.Join(env.Dir, "app.py")
+			index := filepath.Join(env.Dir, ".git", "index")
+			stamp := time.Unix(1, 0)
+			if err := os.Chtimes(name, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			git(t, env.Dir, "add", "app.py")
+			req := check.Request{Base: "main"}
+			switch overlay {
+			case "untracked":
+				write(t, filepath.Join(env.Dir, "new.py"), "x = 1\n")
+			case "assume-unchanged", "skip-worktree":
+				git(t, env.Dir, "update-index", "--"+overlay, "other.py")
+			case "exclusion":
+				req.Exclude = []string{"other.py"}
+			}
+			if err := os.Chtimes(index, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			write(t, name, old)
+			if err := os.Chtimes(name, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			res, err := check.Change(context.Background(), env, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expect(t, res, 1, "app.py:1:9: "+py012)
+		})
+	}
+}
 
 func TestGitScopeSparseFilesAreNotRenameSources(t *testing.T) {
 	t.Parallel()

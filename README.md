@@ -12,8 +12,8 @@ Guidelines written as prose get skimmed, argued over and forgotten. june turns t
 ## Features
 
 - **Code rules.** [ast-grep](https://ast-grep.github.io) patterns judged only on the lines a change touches: no cleanup of untouched code, no baseline file.
-- **Structure rules.** Required, allowed and unexpected files and folders, judged when a change adds, renames or deletes a path under them.
-- **Import rules.** Enforce layers and a module's public API with [import rules](docs/reference.md#import-rules).
+- **Structure rules.** Required, allowed and unexpected files and folders, plus file-name bans at any depth (`forbid: ["utils.py"]`), judged when a change adds, renames or deletes a path. See [structure rules](docs/reference.md#structure-rules).
+- **Import rules.** Layer boundaries and a module's public API (`match` and `public`), resolved by june against the file tree, including imports affected by moved, added or deleted files. See [import rules](docs/reference.md#import-rules).
 - **Your own rules.** Your team's guidelines as YAML rule files.
 - **Rules are verified.** A rule whose passing and failing examples misbehave is refused.
 - **Same verdict everywhere.** No network, no model: the same input gives the same result locally, in GitHub Actions and in GitLab CI.
@@ -64,6 +64,18 @@ valid:
   - [app/orders/routes.py, app/orders/schemas.py, app/orders/service.py, tests/orders/test_service.py]
 invalid:
   - [app/orders/routes.py, app/orders/schemas.py, tests/orders/test_service.py]
+```
+
+An import rule judges which files may import which:
+
+```yaml
+# .june/rules/LAYER01.yml
+id: LAYER01
+kind: imports
+severity: error
+message: "A service must not import its routes. Fix: move what both need into models.py or schemas.py."
+from: "app/{module}/service.py"
+forbid: ["app/{module}/routes.py"]
 ```
 
 See [Writing rules](docs/writing-rules.md).

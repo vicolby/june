@@ -161,7 +161,16 @@ func overlayIndex(ctx context.Context, env Env, dir, prefix string, fresh, flagg
 	real := strings.TrimSuffix(located, "\n")
 	copyTo := filepath.Join(dir, "index")
 	if data, err := os.ReadFile(real); err == nil {
+		info, err := os.Stat(real)
+		if err != nil {
+			return Env{}, refusef(prepare)
+		}
 		if err := os.WriteFile(copyTo, data, 0o600); err != nil {
+			return Env{}, refusef(prepare)
+		}
+		// Git uses the index timestamp to recognize entries whose cached stat data
+		// may hide a same-size edit. Keep it until update-index can check those entries.
+		if err := os.Chtimes(copyTo, info.ModTime(), info.ModTime()); err != nil {
 			return Env{}, refusef(prepare)
 		}
 	} else if !os.IsNotExist(err) {
