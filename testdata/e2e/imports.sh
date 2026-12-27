@@ -8,6 +8,9 @@
 #                A module's public API (API01) lets other code import only its package and
 #                service.py, treats sibling modules as outside each other and spares tests, main and core.
 #                A src layout needs roots, and a root that is wrong is a notice, never a failure.
+#                An import cycle (CYC01) between modules fails on the statement that closes it, in a three-module circle too, whether a
+#                line closed it or a move did; an old cycle stays quiet (--legacy lists it), a second statement into it fails, a staged
+#                run reads the index, and a cycle that function-local or TYPE_CHECKING imports break is no cycle.
 #
 # JUNE is the binary to run (default: june on PATH).
 set -eu
@@ -268,5 +271,149 @@ printf 'roots: [src]\n' > "$src/.june/config.yml"
 src_exit 1 --base main
 grep -q '^src/app/domain/model.py:1:1: DOM01 imports src/app/infra/db.py\.' "$out" || fail "the absolute import was not resolved under the root"
 grep -q 'june/imports' "$out" && fail "a notice was printed with the right root"
+
+# Import cycles: the nodes are the modules, and the whole graph is read when the change touches an import or a path.
+cyc=$(mktemp -d)
+trap 'rm -rf "$dir" "$out" "$src" "$cyc"' EXIT
+git -C "$cyc" init -q -b main
+git -C "$cyc" config user.name june
+git -C "$cyc" config user.email june@example.com
+git -C "$cyc" config commit.gpgsign false
+mkdir -p "$cyc/.june"
+cp -R "$here/cycles" "$cyc/.june/rules"
+mkdir -p "$cyc/app/core" "$cyc/app/orders" "$cyc/app/payments" "$cyc/app/billing" "$cyc/app/shared" "$cyc/tests"
+: > "$cyc/app/__init__.py"
+: > "$cyc/app/core/__init__.py"
+printf 'from app.orders import routes\n' > "$cyc/app/main.py"
+printf 'from app.orders import service\n' > "$cyc/tests/test_orders.py"
+for m in orders payments billing; do
+	: > "$cyc/app/$m/__init__.py"
+	printf 'router = object()\n' > "$cyc/app/$m/routes.py"
+	printf 'class Model: pass\n' > "$cyc/app/$m/models.py"
+	printf 'from .models import Model\n' > "$cyc/app/$m/service.py"
+done
+: > "$cyc/app/shared/__init__.py"
+printf 'from app.orders import models\n' > "$cyc/app/shared/helpers.py"
+git -C "$cyc" add -A
+git -C "$cyc" commit -q -m base
+base=$(git -C "$cyc" rev-parse HEAD)
+
+cyc_exit() {
+	want=$1
+	shift
+	status=0
+	(cd "$cyc" && "$june" "$@") > "$out" 2>&1 || status=$?
+	cat "$out"
+	[ "$status" = "$want" ] || fail "june $*: exit $status, want $want"
+}
+
+(cd "$cyc" && "$june" verify) > "$out" 2>&1 || { cat "$out"; fail "the cycles rule examples did not verify"; }
+grep -q 'verified 1 rule, 5 examples' "$out" || fail "verify did not count the cycles rule and its examples"
+
+# The statement that closes a circle of two modules fails, on both sides, with the circle in the finding.
+git -C "$cyc" checkout -q -b circle
+printf 'from app.payments import service\n' > "$cyc/app/orders/service.py"
+printf 'from app.orders import routes\n' > "$cyc/app/payments/service.py"
+git -C "$cyc" commit -q -a -m circle
+cyc_exit 1 --base main
+grep -q '^app/orders/service.py:1:1: CYC01 import cycle app/orders -> app/payments -> app/orders\. Modules must not import each other in a circle\.' "$out" || fail "the first side of the circle was not reported"
+grep -q '^app/payments/service.py:1:1: CYC01 import cycle app/payments -> app/orders -> app/payments\.' "$out" || fail "the second side of the circle was not reported"
+grep -q 'note: A circle makes the import order matter' "$out" || fail "the note was not printed"
+grep -q 'cycles: [0-9]* files in the import graph' "$out" || fail "the summary did not say the graph was read"
+
+# A circle of three modules fails on the statement that closes it.
+git -C "$cyc" checkout -q -f -b three main
+printf 'from app.orders import models\n' > "$cyc/app/billing/service.py"
+printf 'from app.payments import service\n' > "$cyc/app/orders/service.py"
+printf 'from app.billing import service\n' > "$cyc/app/payments/service.py"
+git -C "$cyc" commit -q -a -m three
+cyc_exit 1 --base main
+grep -q '^app/orders/service.py:1:1: CYC01 import cycle app/orders -> app/payments -> app/billing -> app/orders\.' "$out" || fail "the circle of three was not reported"
+
+# Imports that run only inside a function, or under TYPE_CHECKING, are no edges.
+git -C "$cyc" checkout -q -f -b local main
+printf 'from app.payments import service\n' > "$cyc/app/orders/service.py"
+printf 'from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from app.orders import routes\n\n\ndef f():\n    from app.orders import models\n' > "$cyc/app/payments/service.py"
+git -C "$cyc" commit -q -a -m local
+cyc_exit 0 --base main
+grep -q CYC01 "$out" && fail "a skipped import closed a circle"
+
+# The shared core and the tests are ignored: orders -> core -> orders is no circle.
+git -C "$cyc" checkout -q -f -b core main
+printf 'from app.core import db\n' > "$cyc/app/orders/service.py"
+printf 'from app.orders import service\n' > "$cyc/app/core/db.py"
+git -C "$cyc" add -A
+git -C "$cyc" commit -q -m core
+cyc_exit 0 --base main
+
+# A move closes a circle on a line nobody touched: shared imports orders, and in payments the same line makes a circle.
+git -C "$cyc" checkout -q -f -b move main
+printf 'from app.payments import service\n' > "$cyc/app/orders/service.py"
+git -C "$cyc" commit -q -a -m "orders imports payments"
+git -C "$cyc" branch -f main HEAD
+git -C "$cyc" mv app/shared/helpers.py app/payments/helpers.py
+git -C "$cyc" commit -q -m move
+cyc_exit 1 --base main
+grep -q '^app/payments/helpers.py:1:1: CYC01 import cycle app/payments -> app/orders -> app/payments\.' "$out" || fail "the moved file was not judged under its new module"
+
+# An old circle stays quiet until someone adds to it; --legacy lists it, and a second statement into it fails.
+git -C "$cyc" checkout -q -f -b old main
+printf 'from app.orders import models\n\nx = 1\n' > "$cyc/app/payments/service.py"
+git -C "$cyc" commit -q -a -m "an old circle"
+git -C "$cyc" branch -f main HEAD
+printf 'from app.orders import models\n\nx = 2\n' > "$cyc/app/payments/service.py"
+git -C "$cyc" commit -q -a -m "edit a line of the circle"
+cyc_exit 0 --base main
+grep -q CYC01 "$out" && fail "an untouched old circle failed the check"
+cyc_exit 0 --base main --legacy
+grep -q '^legacy: app/payments/service.py:1:1: CYC01 import cycle app/payments -> app/orders -> app/payments' "$out" || fail "--legacy did not list the old circle"
+git -C "$cyc" checkout -q -f -b second old
+git -C "$cyc" branch -f main HEAD
+printf 'from app.payments import routes\n' > "$cyc/app/orders/routes.py"
+git -C "$cyc" commit -q -a -m "a second edge into the circle"
+cyc_exit 1 --base main
+grep -q '^app/orders/routes.py:1:1: CYC01 import cycle app/orders -> app/payments -> app/orders\.' "$out" || fail "a second edge into an old circle was not reported"
+
+git -C "$cyc" branch -f main "$base"
+# A staged run reads the index, not the worktree: the circle is closed in the index although the worktree drops it.
+git -C "$cyc" checkout -q -f -b staged main
+printf 'from app.payments import service\n' > "$cyc/app/orders/service.py"
+git -C "$cyc" commit -q -a -m "orders imports payments"
+git -C "$cyc" branch -f main HEAD
+printf 'from app.orders import models\n' > "$cyc/app/payments/service.py"
+git -C "$cyc" add app/payments/service.py
+printf 'x = 1\n' > "$cyc/app/orders/service.py"
+status=0
+# Runner CI bases and inherited hook ranges must not override this staged invocation.
+(cd "$cyc" && env -u GITHUB_ACTIONS -u GITLAB_CI -u PRE_COMMIT_FROM_REF -u PRE_COMMIT_TO_REF PRE_COMMIT=1 "$june") > "$out" 2>&1 || status=$?
+cat "$out"
+[ "$status" = 1 ] || fail "the staged run did not read the index: exit $status, want 1"
+grep -q '^app/payments/service.py:1:1: CYC01 import cycle app/payments -> app/orders -> app/payments\.' "$out" || fail "the staged run did not report the circle"
+
+git -C "$cyc" branch -f main "$base"
+# An opt-out on the statement suppresses its finding; the other statement still fails.
+git -C "$cyc" checkout -q -f -b optout main
+printf 'from app.payments import service\n' > "$cyc/app/orders/service.py"
+git -C "$cyc" commit -q -a -m "orders imports payments"
+git -C "$cyc" branch -f main HEAD
+printf 'from app.orders import models  # june: ignore[CYC01] broken in the next change\n' > "$cyc/app/payments/service.py"
+git -C "$cyc" commit -q -a -m optout
+cyc_exit 0 --base main
+grep -q 'opt-out: broken in the next change' "$out" || fail "the opt-out was not reported"
+
+# The JSON report names the rule, the file, the statement and the circle.
+git -C "$cyc" branch -f main "$base"
+git -C "$cyc" checkout -q -f -b json main
+printf 'from app.payments import service\n' > "$cyc/app/orders/service.py"
+git -C "$cyc" commit -q -a -m "orders imports payments"
+git -C "$cyc" branch -f main HEAD
+printf 'from app.orders import models\n' > "$cyc/app/payments/service.py"
+git -C "$cyc" commit -q -a -m json
+cyc_exit 1 --base main --format json
+jq -e '
+	[.diagnostics[] | select(.kind == "finding")] as $f |
+	($f | length) == 1 and $f[0].rule == "CYC01" and $f[0].file == "app/payments/service.py" and $f[0].line == 1 and $f[0].column == 1 and
+	($f[0].message | startswith("import cycle app/payments -> app/orders -> app/payments. "))
+' "$out" > /dev/null || fail "the cycles JSON report is wrong"
 
 echo "imports.sh: ok"

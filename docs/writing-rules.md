@@ -189,6 +189,49 @@ invalid:
 
 `june verify --rule LAYER01 --format json` reports a misbehaving example like any other: the examples file, the rule and `example` with its `list` and `index`. A valid example the rule reports names the first finding, such as `is reported by the rule (app/orders/service.py:1 imports app/orders/routes.py)`, and an invalid one whose `reports` disagrees names the `path:line` the rule did report.
 
+## Cycle rules
+
+A rule that forbids a cycle of imports cannot be an ast-grep rule: no single file is wrong, and ast-grep reads one file at a time. It is a rule file with `kind: cycles`, and june judges it over the import graph of the repository. The contract (what a cycle is, what a change judges, what reading the whole graph costs, `--legacy`) is in the [reference](reference.md#cycle-rules); this is the authoring loop.
+
+```yaml
+# .june/rules/CYC01.yml
+id: CYC01
+kind: cycles
+severity: error
+message: "Modules must not import each other in a circle. Fix: move the shared code to app/core, or import it inside the function that needs it."
+among: app/{module}/
+ignores: [tests/**, app/core/**]
+skip: [type_checking, function_local]
+```
+
+```yaml
+# .june/rules/rule-tests/CYC01-test.yml
+id: CYC01
+valid:
+  - files:
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "from app.core import db"
+      app/core/db.py: ""
+  - files: # the function-local import is no edge, so there is no circle
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "def f():\n    from app.orders import service"
+invalid:
+  - files:
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "from app.orders import service"
+    reports: [app/orders/service.py:1, app/payments/service.py:1]
+  - files: # a circle of three modules
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "from app.billing import service"
+      app/billing/service.py: "from app.orders import service"
+```
+
+- Decide the node first. Without `among` every file is a node, which finds the smallest circles and flags a service and its routes that import each other. With `among: app/{module}/` the nodes are modules, an import inside one module is no edge, and the finding names modules, `app/payments -> app/orders -> app/payments`. A file outside every unit, such as `app/main.py`, is no node.
+- An example is a virtual repository, as for an [imports rule](#import-rules): a `files` map in which every file is new and every line touched, so every statement on a cycle is a finding. Give an invalid example every file of the circle, and pin the statements with `reports: [path:line]`: both statements of a two-file circle are findings. A `valid` example must have no finding: a graph with no circle, or one that `ignores` or `skip` breaks.
+- `ignores` takes files out of the graph, not only out of the judging: with `app/core/**` ignored, `orders -> core -> orders` is no cycle. Use it for the shared base and for tests, which may import anything. `skip: [type_checking, function_local]` is the usual way out of a real circle: import inside the function that needs it, or under `if TYPE_CHECKING:`.
+- A new statement inside a circle that already exists fails too, so an old knot is quiet until someone adds to it, and `june --legacy` lists it. A rename or move that closes a circle fails on the untouched import line of the moved file.
+- `june new` does not write cycles rules; copy this pair. `june verify --rule CYC01` reports a misbehaving example like any other: a valid example the rule reports names the first finding, such as `is reported by the rule (app/orders/service.py:1 import cycle app/orders -> app/payments -> app/orders)`.
+
 ## Worked example: a model drafts a rule
 
 A model is asked for a rule from this guideline: "library code must not call print". It drafts the rule and examples, then loops on `june verify --rule NOPRINT --format json` until it exits 0.
@@ -232,8 +275,10 @@ Exit 0. Then it runs `june verify` for all rules, and `june --base main` to see 
 | `ast-grep was not found` | Install ast-grep and put it on `PATH`. Not about any rules directory. |
 | `rule X has the key "fix", which june does not use` | Remove the key; put the correction in `message`. |
 | `rule X has a match "..." that ...` | Check the `match` syntax for [structure rules](reference.md#structure-rules) or the [imports boundary form](reference.md#import-rules), according to the rule's `kind`. |
-| `rule X has kind "...", which june does not accept` | `kind: structure` and `kind: imports` are the only `kind` values june reads; remove it for an ast-grep rule. |
-| `rule X has the key "among", which an imports rule does not read in this release` | An imports rule reads `from`, `forbid`, `allow`, `match`, `public`, `ignores` and `skip`; `among` is not read yet. |
+| `rule X has kind "...", which june does not accept` | `kind: structure`, `kind: imports` and `kind: cycles` are the only `kind` values june reads; remove it for an ast-grep rule. |
+| `rule X has the key "among", which belongs to kind: cycles and not to an imports rule` | An imports rule reads `from`, `forbid`, `allow`, `match`, `public`, `ignores` and `skip`; `among` defines the nodes of a [cycles rule](reference.md#cycle-rules). |
+| `rule X has "forbid", which a cycles rule does not read: they belong to kind: imports` | A cycles rule reads only `among`, `ignores` and `skip` beside the shared keys; `from`, `forbid`, `allow`, `match` and `public` belong to [imports rules](reference.md#import-rules). |
+| `rule X has an among "..." that ...` or `without a {name} capture` | `among` is a directory pattern of literal names and whole-segment captures, such as `app/{module}/`, with at least one capture; omit it for one node per file. |
 | `rule X has neither from nor match, so it names no importing files` or `has neither forbid nor allow, so it judges nothing` | An edge rule names the importing files in `from` and what they must not, or may only, import in `forbid` or `allow`. A boundary rule uses `match` and `public` instead. |
 | `rule X has public but no match`, `has a match but no public, so it judges nothing`, `has match together with from ...` or `has an empty public` | The boundary form needs both `match` (the unit directory) and a non-empty `public` (its public entries), and none of `from`, `forbid` and `allow`. Write an edge rule and a boundary rule as two rules. |
 | `rule X has a match "..." with a { or } that is not a whole-segment {name} capture` or `has a public entry "..." that is not a valid glob` | Write a capture as a whole segment such as `app/{module}/`, and `public` entries as globs relative to the unit without captures. |

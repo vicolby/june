@@ -27,7 +27,8 @@ const Kind = "imports"
 // Keys are the top-level keys of an imports rule document. The first six are shared with ordinary rules.
 var Keys = []string{"id", "kind", "severity", "message", "note", "url", "from", "forbid", "allow", "match", "public", "ignores", "skip"}
 
-// Later are keys of the design that this release does not read yet. They are refused by name, never ignored.
+// Later are keys of the design that an imports rule does not read. They are refused by name, never ignored. among belongs
+// to a cycles rule.
 var Later = []string{"among"}
 
 // The values of the skip key: import statements that are not edges.
@@ -71,6 +72,7 @@ type document struct {
 	Allow   yaml.Node `yaml:"allow"`
 	Match   yaml.Node `yaml:"match"`
 	Public  yaml.Node `yaml:"public"`
+	Among   yaml.Node `yaml:"among"`
 	Ignores yaml.Node `yaml:"ignores"`
 	Skip    yaml.Node `yaml:"skip"`
 }
@@ -81,7 +83,7 @@ func Parse(raw []byte) (*Rule, *Error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, &Error{"is not a valid imports rule", "keep one YAML mapping with the keys " + strings.Join(Keys, ", ")}
 	}
-	r := &Rule{skip: map[string]bool{}}
+	r := &Rule{}
 	var bad *Error
 	if doc.Match.Kind != 0 || doc.Public.Kind != 0 {
 		r.boundary = true
@@ -92,31 +94,40 @@ func Parse(raw []byte) (*Rule, *Error) {
 	if bad != nil {
 		return nil, bad
 	}
+	if r.ignores, r.skip, bad = parseScope(doc); bad != nil {
+		return nil, bad
+	}
+	return r, nil
+}
+
+// parseScope reads the ignores and skip keys, which edge rules, boundary rules and cycles rules share.
+func parseScope(doc document) (ignores [][]string, skip map[string]bool, bad *Error) {
 	list, bad := entries("ignores", doc.Ignores)
 	if bad != nil {
-		return nil, bad
+		return nil, nil, bad
 	}
 	for _, g := range list {
 		if strings.ContainsAny(g, "{}") {
-			return nil, &Error{fmt.Sprintf("has an ignores entry %q with a { or }, but ignores take plain path globs", g), "write ignores as path globs without captures, such as tests/** or app/legacy"}
+			return nil, nil, &Error{fmt.Sprintf("has an ignores entry %q with a { or }, but ignores take plain path globs", g), "write ignores as path globs without captures, such as tests/** or app/legacy"}
 		}
 		segs, ok := pathglob.Parse(g)
 		if !ok {
-			return nil, &Error{fmt.Sprintf("has an ignores entry %q that is not a valid glob", g), "write path globs relative to the repository root, such as tests/** or app/legacy"}
+			return nil, nil, &Error{fmt.Sprintf("has an ignores entry %q that is not a valid glob", g), "write path globs relative to the repository root, such as tests/** or app/legacy"}
 		}
-		r.ignores = append(r.ignores, segs)
+		ignores = append(ignores, segs)
 	}
 	list, bad = entries("skip", doc.Skip)
 	if bad != nil {
-		return nil, bad
+		return nil, nil, bad
 	}
+	skip = map[string]bool{}
 	for _, v := range list {
 		if !slices.Contains([]string{SkipTypeChecking, SkipFunctionLocal, SkipConditional}, v) {
-			return nil, &Error{fmt.Sprintf("has a skip value %q that is not %s, %s or %s", v, SkipTypeChecking, SkipFunctionLocal, SkipConditional), "list the import kinds that are not edges, such as skip: [type_checking, function_local]"}
+			return nil, nil, &Error{fmt.Sprintf("has a skip value %q that is not %s, %s or %s", v, SkipTypeChecking, SkipFunctionLocal, SkipConditional), "list the import kinds that are not edges, such as skip: [type_checking, function_local]"}
 		}
-		r.skip[v] = true
+		skip[v] = true
 	}
-	return r, nil
+	return ignores, skip, nil
 }
 
 // parseEdges reads the from, forbid and allow of an edge rule.
@@ -189,7 +200,7 @@ func (r *Rule) parseBoundary(doc document) *Error {
 		return &Error{"has a match that is not one directory path", "set match to a repository-root directory path such as app/{module}/"}
 	}
 	var bad *Error
-	if r.unit, bad = parseUnit(text); bad != nil {
+	if r.unit, bad = parseUnit("match", text); bad != nil {
 		return bad
 	}
 	list, bad := entries("public", doc.Public)
@@ -218,11 +229,12 @@ func joinWords(words []string) string {
 	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
-// parseUnit reads the directory of a boundary rule: literal names and whole-segment {name} captures, as in a structure rule.
-func parseUnit(text string) (pattern, *Error) {
+// parseUnit reads the directory a boundary rule (key match) or a cycles rule (key among) names: literal names and
+// whole-segment {name} captures, as in a structure rule.
+func parseUnit(key, text string) (pattern, *Error) {
 	refuse := func(why string) (pattern, *Error) {
-		return pattern{}, &Error{fmt.Sprintf("has a match %q %s", text, why),
-			"set match to a repository-root directory path of literal names and {name} captures, such as app/{module}/; use ignores for globs"}
+		return pattern{}, &Error{fmt.Sprintf("has a%s %s %q %s", map[bool]string{true: "n", false: ""}[key == "among"], key, text, why),
+			"set " + key + " to a repository-root directory path of literal names and {name} captures, such as app/{module}/; use ignores for globs"}
 	}
 	if strings.HasPrefix(text, "/") {
 		return refuse("that starts with /, but it is already relative to the repository root")

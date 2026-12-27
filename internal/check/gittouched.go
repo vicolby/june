@@ -457,7 +457,7 @@ func stagePostImage(ctx context.Context, env Env, rng gitRange, prefix string, d
 		if !ok {
 			return admitted{}, refusef("changed file %q cannot be read. Fix: check its permissions and run june again", rel)
 		}
-		if err := post.write(rel, content); err != nil {
+		if err := post.write(name, content); err != nil {
 			return admitted{}, refusef("a temporary copy of %q cannot be created. Fix: check temporary directory permissions and run june again", rel)
 		}
 		out.set[rel] = d.parsed[name]
@@ -473,7 +473,7 @@ type postImage struct{ dir string }
 // Dir is the root of the tree, or "" when no file was staged and the scan reads the worktree.
 func (p *postImage) Dir() string { return p.dir }
 
-// write stores content where a later scan reads it, under the path relative to the working directory.
+// write stores content where a later scan reads it, under the path relative to the repository root.
 func (p *postImage) write(rel string, content []byte) error {
 	if p.dir == "" {
 		dir, err := os.MkdirTemp("", "june-post-")

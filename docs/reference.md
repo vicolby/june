@@ -2,7 +2,7 @@
 
 The full contract: commands and flags, configuration, rules layout, severity and opt-outs, output, exit codes, promises, comparison, release verification and CI setup. The short intro is in the [README](../README.md).
 
-Version 1 checks Python only: files ending in `.py`. `.pyi` stubs and scripts with no extension (even with a Python shebang) are not read. [Structure rules](#structure-rules) judge which files and folders exist, whatever the files are, and [import rules](#import-rules) judge which files a Python file may import.
+Version 1 checks Python only: files ending in `.py`. `.pyi` stubs and scripts with no extension (even with a Python shebang) are not read. [Structure rules](#structure-rules) judge which files and folders exist, whatever the files are, and [import rules](#import-rules) and [cycle rules](#cycle-rules) judge which files a Python file may import.
 
 ## Promises
 
@@ -90,11 +90,11 @@ june --help | -h
 | `--rules DIR` | Rules directory, relative to the working directory; repeatable for checks and `verify`; `new` takes one. Default: `rules` in `.june/config.yml`, else `.june/rules`. |
 | `--ci PROVIDER` | With `june init`: write `github` (default) or `gitlab` CI configuration. |
 | `--base REF` | Judge lines changed since the merge base of `REF` and `HEAD`. Exclusive with `--changed-lines`: giving both exits 2. |
-| `--changed-lines FILE` | Judge lines listed in `FILE`, one `path:7` or `path:7-12` per line, and for [structure rules](#structure-rules) and [import rules](#import-rules) `path:added` or `path:deleted`; `-` reads stdin. Paths are relative to the repository root, as `git diff --name-only` prints them, wherever june runs; from a subdirectory, entries outside it are not part of the check, but every Python entry that is not excluded and lies under the paths given must name a file at its repository-root path. Outside git they are relative to the working directory. |
+| `--changed-lines FILE` | Judge lines listed in `FILE`, one `path:7` or `path:7-12` per line, and for [structure rules](#structure-rules), [import rules](#import-rules) and [cycle rules](#cycle-rules) `path:added` or `path:deleted`; `-` reads stdin. Paths are relative to the repository root, as `git diff --name-only` prints them, wherever june runs; from a subdirectory, entries outside it are not part of the check, but every Python entry that is not excluded and lies under the paths given must name a file at its repository-root path. Outside git they are relative to the working directory. |
 | `--format FORMAT` | `text`, `json`, `sarif`, `github` or `gitlab`. Default: `github` under GitHub Actions, `gitlab` under GitLab CI, else `text`. `june verify` takes it too. |
 | `--rule ID` | With `june verify`: check the examples of that one rule only. |
 | `--exclude GLOB` | Keep paths out of the check, repeatable. Adds to `exclude` in `.june/config.yml`. |
-| `--legacy` | Also list legacy violations as information only; [import rules](#import-rules) define which untouched edges are legacy. |
+| `--legacy` | Also list legacy violations as information only; [import rules](#import-rules) define which untouched edges are legacy, and [cycle rules](#cycle-rules) which untouched cycles. |
 | `--ignore-whitespace` | Do not count a line as touched when only its whitespace changed, like `git diff -w`. Strict by default. Not valid with `--changed-lines`. |
 | `--version` | Print the june and ast-grep versions. It takes no other argument: any other flag or path with it exits 2. |
 | `--help`, `-h` | Print usage and flags to stdout and exit 0. |
@@ -129,13 +129,13 @@ If a changed Python file cannot be read during scanning, june stops with exit 2 
 Notes and warnings never change the exit code. Coverage notes appear in the summary in every format; SARIF carries the summary as a `note` in `runs[].invocations[].toolExecutionNotifications`.
 
 - **Nothing checked.** When no changed `.py` file remains in scope and neither structure nor import rules judged anything, the summary includes `note: no changed Python files found`. If you expected some, check `--base` and the checkout (a `pull_request_target` checkout, say, has no diff). When any changed `.py` file was excluded, the summary carries no such note and its `N files excluded` count says what was left out; check the [exclude paths](#excluding-paths).
-- **Paths left out.** In git-derived scope, changed `.py` paths that are symlinks or submodules are not read; the summary counts them as `N changed .py paths skipped, not regular files (symlink or submodule)`. A local run also counts changed paths absent from a sparse checkout as `N changed .py paths skipped, absent from sparse checkout`. Counts use `path` for a single skip. When a Python path change expands the import scan, a missing, unreadable or non-regular unchanged importer gets a `june/encoding` warning naming the file and the fix, and counts as a skipped file. For unreadable text, see [Source encoding](#source-encoding).
-- **Import roots.** An [import rule](#import-rules) follows only imports that resolve to a `.py` file under `roots`. Notices cover judged statements on touched lines and, after a Python path change, statements in the expanded scan even when no edge was created. When such a statement resolves to nothing, but a file other than the importing one that it names exists under a directory above the importing file that is neither a root nor a package (it has no `__init__.py`), june prints `file:line:col: june/imports N imports resolve to nothing, but would under DIR, which is not in roots`, once, on the first such statement. When a configured root holds no file at all, it prints `june/imports roots names DIR, which holds no file in the repository`, once, on the first eligible statement. Both are warnings: they count in the summary and never change the exit code, because an edge june cannot see only costs a finding. Fix them by setting `roots` in the [config file](#config-file). An import of the standard library or of a third-party package resolves to nothing and says nothing.
-- **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: june/parse ...` as a warning, at most once per file, because rules matched only what the parser recovered there. This includes parameter lists recovered with a missing token, such as `def f(:` followed by an indented line. After a Python path change, syntax errors anywhere in files of the expanded import scan also warn, even when no edge was created. Fix the syntax error.
+- **Paths left out.** In git-derived scope, changed `.py` paths that are symlinks or submodules are not read; the summary counts them as `N changed .py paths skipped, not regular files (symlink or submodule)`. A local run also counts changed paths absent from a sparse checkout as `N changed .py paths skipped, absent from sparse checkout`. Counts use `path` for a single skip. When a Python path change or a cycle rule expands the import scan, a missing, unreadable or non-regular unchanged file gets a `june/encoding` warning naming the file and the fix, and counts as a skipped file. For unreadable text, see [Source encoding](#source-encoding).
+- **Import roots.** An [import rule](#import-rules) or [cycle rule](#cycle-rules) follows only imports that resolve to a `.py` file under `roots`. Notices cover judged statements on touched lines and, after a Python path change or when a cycle rule read the whole repository, statements in the expanded scan even when no edge was created, including graph files outside positional paths or the working directory. When such a statement resolves to nothing, but a file other than the importing one that it names exists under a directory above the importing file that is neither a root nor a package (it has no `__init__.py`), june prints `file:line:col: june/imports N imports resolve to nothing, but would under DIR, which is not in roots`, once, on the first such statement. When a configured root holds no file at all, it prints `june/imports roots names DIR, which holds no file in the repository`, once, on the first eligible statement. Both are warnings: they count in the summary and never change the exit code, because an edge june cannot see only costs a finding. Fix them by setting `roots` in the [config file](#config-file). An import of the standard library or of a third-party package resolves to nothing and says nothing.
+- **Syntax errors.** A touched line inside a region the parser could not read gets `file:line:col: june/parse ...` as a warning, at most once per file, because rules matched only what the parser recovered there. This includes parameter lists recovered with a missing token, such as `def f(:` followed by an indented line. After a Python path change, or when a cycle rule read the whole repository, syntax errors anywhere in files of the expanded import scan also warn, even when no edge was created. Fix the syntax error.
 
 ## Rules
 
-june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules (and [structure rules](#structure-rules) for layout and [import rules](#import-rules) for layers) and select their directories through [`--rules` or repository defaults](#usage). A run with no rules stops with an error that says to supply rules. Only an error fails the check. Set each rule's severity explicitly, following the [severity contract](../COMPATIBILITY.md#rules-layout-stable).
+june ships no rules: write your own [ast-grep](https://ast-grep.github.io) rules (and [structure rules](#structure-rules) for layout, [import rules](#import-rules) for layers and [cycle rules](#cycle-rules) for circles) and select their directories through [`--rules` or repository defaults](#usage). A run with no rules stops with an error that says to supply rules. Only an error fails the check. Set each rule's severity explicitly, following the [severity contract](../COMPATIBILITY.md#rules-layout-stable).
 
 Every rule has `valid` and `invalid` examples in `rule-tests/`. A normal run verifies the rules it loads first; run `june verify --rules DIR` in the CI of a repo that keeps its own rules. To write one, start from `june new RULE` and see [Writing rules](writing-rules.md).
 
@@ -272,7 +272,7 @@ ignores: [tests/**, app/main.py, app/core/**]
 | `ignores` | Path globs, relative to the repository root. An edge is not judged when its importer or its target matches; a glob that matches a directory also ignores everything below it. No captures. |
 | `skip` | Import statements that are not edges, any of `type_checking` (inside the body of `if TYPE_CHECKING:` or `elif TYPE_CHECKING:`, also written `typing.TYPE_CHECKING`), `function_local` (inside a `def` or a `class`) and `conditional` (inside a `try` or an `if`). Default none: every import statement is an edge. Detection is by syntax: `if t.TYPE_CHECKING:` through an alias is not recognised, and `else:` of a `TYPE_CHECKING` test is not type-only. |
 
-An edge rule needs `from` and at least one of `forbid` and `allow`; with both, an edge is a violation when it matches `forbid` or does not match `allow`. A boundary rule needs `match` and `public` and no `from`, `forbid` or `allow`: the two forms are separate rules. In YAML, quote a value that starts with `{` or holds a `{name}`: `forbid: ["app/{module}/routes.py"]` and `match: "app/{module}/"`, because `{` starts a mapping in a flow list. Empty lists, `public` without `match`, `match` without `public`, `match` together with `from`, `forbid` or `allow`, a capture that `from` does not bind, a capture that is not a whole segment, a glob that is not valid, an unknown `skip` value and keys june does not use are refused by name, whole run, as for any rule. The key `among` is refused as not read in this release.
+An edge rule needs `from` and at least one of `forbid` and `allow`; with both, an edge is a violation when it matches `forbid` or does not match `allow`. A boundary rule needs `match` and `public` and no `from`, `forbid` or `allow`: the two forms are separate rules. In YAML, quote a value that starts with `{` or holds a `{name}`: `forbid: ["app/{module}/routes.py"]` and `match: "app/{module}/"`, because `{` starts a mapping in a flow list. Empty lists, `public` without `match`, `match` without `public`, `match` together with `from`, `forbid` or `allow`, a capture that `from` does not bind, a capture that is not a whole segment, a glob that is not valid, an unknown `skip` value and keys june does not use are refused by name, whole run, as for any rule. The key `among` belongs to [cycle rules](#cycle-rules) and is refused on an imports rule, by name.
 
 **The boundary form.** An edge from a file outside one unit instance into that unit is a violation unless the resolved target is inside `public`. Edges inside the same unit instance are never judged. Two sibling instances count as outside each other: `app/orders/` importing `app/payments/models.py` is outside, while `app/orders/routes.py` importing `app/orders/service.py` is inside. Every Python file that `ignores` does not spare is an importer, so `scripts/seed.py` and `app/main.py` are judged unless the rule says otherwise, and a target that lies in no unit instance (`app/main.py` for `app/{module}/`) is never judged. Because the target is the file an import resolves to, `public` follows the [resolution](#import-rules) below: `from app.orders import create_order` is an edge to `app/orders/__init__.py`, so naming `__init__.py` public is how a package exposes its re-exports; `from app.payments import models` is an edge to `app/payments/models.py` when that module exists (a submodule wins over a same-named attribute), and to `app/payments/__init__.py` otherwise. `skip` and `ignores` work as for an edge rule.
 
@@ -321,6 +321,59 @@ invalid:
 
 **Supplying the change.** With `--base`, git tells june which paths were added and deleted. With `--changed-lines`, the touched lines come from the list and the files that exist are read from the working tree, so run june on the tree the list describes. Line-range entries cannot say that a path came or went, so for the edges a path change created the list needs `path:added` and `path:deleted` entries, one per path, as for [structure rules](#structure-rules): a rename is the new path added and the old one deleted. A list without them judges edges on touched lines only, and misses a moved file and a retargeted import, the way it judges no structure.
 
+### Cycle rules
+
+An import cycle is a fact about the whole graph, not about a statement: no edge is wrong alone, and ast-grep, which reads one file at a time, cannot see one. A rule file with `kind: cycles` is judged by june over the import graph of the repository after the change, with the extraction and [resolution](#import-rules) of the import rules, and fails a change that creates a cycle.
+
+```yaml
+# .june/rules/CYC01.yml - modules must not import each other in a circle
+id: CYC01
+kind: cycles
+severity: error
+message: "Modules must not import each other in a circle. Fix: move the shared code to app/core, or import it inside the function that needs it."
+among: app/{module}/
+ignores: [tests/**, app/core/**]
+skip: [type_checking, function_local]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `id`, `severity`, `message`, `note`, `url` | As for ast-grep rules: `severity` is `error` or `warning`, `message` is the corrective instruction. |
+| `among` | The nodes of the graph: a directory pattern, written as `match` is for an [imports rule](#import-rules), with literal names and whole-segment `{name}` captures, no glob characters and at least one capture, such as `app/{module}/`. Each directory that matches is one node, `app/orders` and `app/payments` here, and an import between two files of one node is not an edge. A file in no matching directory is no node, so an import of it or from it is never an edge: `app/main.py` for `app/{module}/`. Omit `among` for one node per file. |
+| `ignores` | Path globs, relative to the repository root, as for an imports rule. An edge is not judged when its importer or its target matches, so it is no part of any cycle: ignoring `app/core/**` removes the cycles that run through the shared core. |
+| `skip` | Import statements that are not edges, as for an imports rule: `type_checking`, `function_local` and `conditional`. Default none. A cycle that only exists through a function-local or `TYPE_CHECKING` import is no cycle when it is skipped. |
+
+A cycles rule reads only these keys. `from`, `forbid`, `allow`, `match` and `public` belong to imports rules and are refused on a cycles rule by name, as are an `among` that is not a directory pattern, a capture that is not a whole segment or that is repeated, an `among` without a capture, an empty list, an unknown `skip` value and keys june does not use. Whole run, as for any rule. The id shares the namespace of every rule, and the rule needs both `valid` and `invalid` examples.
+
+**What a cycle is.** june builds the graph from every import statement of the Python files in the repository that are not excluded, resolved as for an imports rule, with the nodes, `ignores` and `skip` of the rule. An edge lies on a cycle when its importer and its target are in the same strongly connected component of the graph (Tarjan), and are not the same node. A file that imports itself is no cycle. Re-exports are not followed, but the graph still sees a cycle through them: `app/orders/__init__.py` that re-exports from `service.py`, with `service.py` importing `from app.orders import create_order`, is `service.py -> __init__.py -> service.py`.
+
+**What a change judges.** A change fails when it adds an edge that lies on a cycle. An edge is the change's under the same two cases as for an [imports rule](#import-rules): its statement's first line is touched, or a path change created it on a line nobody touched. A move or rename that closes a cycle fails on the moved file's untouched import line, and an added file that retargets an import does the same. A new statement in a cycle that already exists fails too: the new edge lies on a cycle, and an existing knot is no excuse for adding to it; `among`, `ignores` and `skip` are the tools for taming one. An edge on a cycle that the change did not touch is legacy: it never fails, and `--legacy` lists the cycles through the changed files as information, with the statements of the changed files that lie on one.
+
+**Cost.** Most changes read nothing but the changed files. The whole repository is read, once per check and with no cache, only when the change touches an import statement that a cycle rule does not ignore or skip and that resolves to a file of the repository, or adds, renames or deletes a `.py` path, or when `--legacy` asks for cycles through such an untouched statement in a changed file. june extracts import statements from the Python files in the repository that `ignores` does not spare and that are not excluded. A staged or ref run reads those files from the index or the to-ref through `git cat-file --batch`, never from the worktree, which may differ. A run from a subdirectory builds the same repository-wide graph and reports findings only on statements below that directory and within positional paths. The summary says `cycles: N files in the import graph` when the graph was read.
+
+**Findings.** A finding is one per statement and rule, on the statement's first line, and names the cycle as the nodes from the importer through the new edge and back: `app/payments/service.py:1:1: CYC01 import cycle app/payments -> app/orders -> app/payments. <message>`. It is the shortest way back from the target, so the same statement always names the same cycle. A statement with edges on several cycles lists them all, `import cycles a -> b -> a; a -> c -> a`. The fingerprint hashes the repository-root path, the rule id, the message and the cycle text, never the line. [Opt-outs](#opt-outs) work as for any rule, the summary counts the statement among the `imports: N statements checked`, and [coverage notes](#coverage-notes) apply as they do to import rules, to every file the graph read: a file that could not be read as text, one with a syntax error, and roots that resolve nothing say that an edge may be missing, and never change the exit code.
+
+**Examples are virtual repositories,** with the same `files` map and optional `reports` as for an imports rule. Every file is new and every line is touched, so each statement on a cycle is a finding:
+
+```yaml
+id: CYC01
+valid:
+  - files:
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "from app.core import db"
+      app/core/db.py: ""
+  - files: # a function-local import breaks the cycle, because skip leaves it out
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "def f():\n    from app.orders import service"
+invalid:
+  - files:
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "from app.orders import service"
+    reports: [app/orders/service.py:1, app/payments/service.py:1]
+```
+
+`june verify` stages each example in a directory of its own and runs the same extraction, resolution and graph as a check, so it needs ast-grep.
+
 ### Config file
 
 `.june/config.yml` holds a run's defaults (the spelling `config.yaml` is refused with a request to rename it). Every key is optional; unknown or repeated keys and extra YAML documents are errors:
@@ -335,7 +388,7 @@ roots:            # directories that absolute imports resolve against, default t
   - src
 ```
 
-`rules` directories are relative to the directory that holds `.june`. An empty entry means `.june/rules`; directories that name the same location count once. `june new` requires one effective directory; with multiple configured directories, choose one with `--rules DIR`. `roots` are directories relative to the directory that holds `.june`, used by [import rules](#import-rules); an entry that is absolute, climbs out with `..` or is empty is refused, and a root that holds no file is a coverage note. A flag wins over the config: `--rules` replaces `rules`, `--base` replaces `base`, and `--changed-lines` makes `base` moot; `--exclude` adds to `exclude` (see [Excluding paths](#excluding-paths)).
+`rules` directories are relative to the directory that holds `.june`. An empty entry means `.june/rules`; directories that name the same location count once. `june new` requires one effective directory; with multiple configured directories, choose one with `--rules DIR`. `roots` are directories relative to the directory that holds `.june`, used to [resolve Python imports](#import-rules); an entry that is absolute, climbs out with `..` or is empty is refused, and a root that holds no file is a coverage note. A flag wins over the config: `--rules` replaces `rules`, `--base` replaces `base`, and `--changed-lines` makes `base` moot; `--exclude` adds to `exclude` (see [Excluding paths](#excluding-paths)).
 
 ### Excluding paths
 
@@ -362,7 +415,7 @@ def tag(items, cache={}):  # june: ignore[MY001] cache is shared on purpose
 
 june considers only the first `june:` marker in each Python comment; text in string literals is not an opt-out. The marker can follow another comment segment, as in `# noqa: E501  # june: ignore[MY001] reason`. On a touched line, a marker without its own `#`, such as `# type: ignore june: ignore[MY001] reason`, warns and suppresses nothing, even when there is no finding. Name exactly one loaded rule and give a nonblank reason after the `]`.
 
-An opt-out covers exactly one finding: if a line has several findings of that rule, it suppresses none of them. The count includes existing and path-created import findings on that line, even when the existing ones are not reported. Fix a violation or split the line. The same suppression limit applies to untouched lines, whether their edges are path-created or listed with `--legacy`. A malformed comment suppresses nothing. Every opt-out on a touched line is printed and counted in the summary, including why it suppresses nothing when applicable (`june/opt-out` for a malformed comment); opt-outs on untouched lines stay silent.
+An opt-out covers exactly one finding: if a line has several findings of that rule, it suppresses none of them. The count includes existing and path-created import and cycle findings on that line, even when the existing ones are not reported. Fix a violation or split the line. The same suppression limit applies to untouched lines, whether their edges are path-created or listed with `--legacy`. A malformed comment suppresses nothing. Every opt-out on a touched line is printed and counted in the summary, including why it suppresses nothing when applicable (`june/opt-out` for a malformed comment); opt-outs on untouched lines stay silent.
 
 ## CI
 

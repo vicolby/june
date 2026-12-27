@@ -127,8 +127,10 @@ type RuleSet struct {
 	ids     map[string]bool
 	// structure holds the structure rules, which june evaluates itself over the file tree.
 	structure []structureRule
-	// imports holds the imports rules, which june evaluates itself over the import statements of the touched files.
-	imports  []importsRule
+	// imports holds the imports rules, which june evaluates itself over the import statements of the changed files.
+	imports []importsRule
+	// cycles holds the cycles rules, which june evaluates itself over the import graph of the repository.
+	cycles   []cyclesRule
 	rules    int
 	examples int
 	// scoped is true when some rule carries files or ignores, which only hold for a file staged at its real path.
@@ -217,6 +219,7 @@ type Match struct {
 	// Created is true for an imports match with an edge that the change created by adding, renaming or deleting a .py path.
 	// It counts although its line is untouched.
 	Created bool
+	cycle   *cycleMatch
 }
 
 // Scanned is what a scan of files found.
@@ -446,6 +449,7 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 	}
 	var structural []structureRule
 	var importing []importsRule
+	var cycling []cyclesRule
 	found, runErr := (&RuleSet{bin: bin}).runExamples(ctx, entries)
 	if runErr != nil && ctx.Err() != nil {
 		return nil, []Fault{{Cause: "the examples were cancelled", Fix: "run june again"}}
@@ -479,7 +483,11 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 			continue
 		}
 		if e.ix != nil {
-			importing = append(importing, importsRule{id: e.id, fails: e.ix.fails, message: e.ix.message, meta: e.meta, rule: e.ix.rule})
+			if e.ix.cycles != nil {
+				cycling = append(cycling, cyclesRule{id: e.id, fails: e.ix.fails, message: e.ix.message, meta: e.meta, rule: e.ix.cycles})
+			} else {
+				importing = append(importing, importsRule{id: e.id, fails: e.ix.fails, message: e.ix.message, meta: e.meta, rule: e.ix.rule})
+			}
 			continue
 		}
 		docs = append(docs, ruleSource{id: e.id, text: e.doc})
@@ -491,7 +499,7 @@ func load(ctx context.Context, only string, dirs []string) (*RuleSet, []Fault) {
 	for i, u := range utils {
 		us[i] = u.ruleSource
 	}
-	return &RuleSet{bin: bin, version: version, docs: docs, utils: us, meta: meta, ids: ids, structure: structural, imports: importing, rules: len(entries), examples: total, scoped: scoped}, nil
+	return &RuleSet{bin: bin, version: version, docs: docs, utils: us, meta: meta, ids: ids, structure: structural, imports: importing, cycles: cycling, rules: len(entries), examples: total, scoped: scoped}, nil
 }
 
 // knownID reports the file that already owns id. Comparison is case-insensitive because staging uses the id as a filename.
@@ -959,8 +967,10 @@ func readRule(dir string, at Place) (entry, *Fault) {
 		keys = structure.Keys
 	case doc.Kind == imports.Kind:
 		keys = imports.Keys
+	case doc.Kind == imports.CyclesKind:
+		keys = imports.CycleKeys
 	case doc.Kind != "":
-		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has kind %q, which june does not accept", doc.ID, doc.Kind), Fix: "remove kind for an ast-grep rule, or write kind: " + structure.Kind + " for a structure rule or kind: " + imports.Kind + " for an imports rule"}
+		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has kind %q, which june does not accept", doc.ID, doc.Kind), Fix: "remove kind for an ast-grep rule, or write kind: " + structure.Kind + " for a structure rule, kind: " + imports.Kind + " for an imports rule or kind: " + imports.CyclesKind + " for a cycles rule"}
 	case !strings.EqualFold(doc.Language, "python"):
 		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: "the rule language is not Python", Fix: "set language to python"}
 	}
@@ -968,9 +978,15 @@ func readRule(dir string, at Place) (entry, *Fault) {
 		return entry{}, fault
 	}
 	if unused := unusedKeys(raw, keys); len(unused) > 0 {
-		if doc.Kind == imports.Kind {
+		switch doc.Kind {
+		case imports.Kind:
 			if later := laterKeys(unused); len(later) > 0 {
-				return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which an imports rule does not read in this release", doc.ID, quoteKeys(later)), Fix: "remove it; an imports rule reads only " + strings.Join(keys, ", ")}
+				return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which belongs to kind: %s and not to an imports rule", doc.ID, quoteKeys(later), imports.CyclesKind), Fix: "remove it, or move it to a rule with kind: " + imports.CyclesKind + "; an imports rule reads only " + strings.Join(keys, ", ")}
+			}
+		case imports.CyclesKind:
+			if foreign := imports.ForeignToCycles(unused); len(foreign) > 0 {
+				bad := imports.ForeignToCyclesError(foreign)
+				return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s %s", doc.ID, bad.Cause), Fix: bad.Fix}
 			}
 		}
 		return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s has %s, which june does not use", doc.ID, quoteKeys(unused)), Fix: "remove it; june reads only " + strings.Join(keys, ", ") + ", so put the correction in the message"}
@@ -1010,8 +1026,14 @@ func readRule(dir string, at Place) (entry, *Fault) {
 	}
 
 	var ix *importsEntry
-	if doc.Kind == imports.Kind {
-		rule, bad := imports.Parse(raw)
+	if doc.Kind == imports.Kind || doc.Kind == imports.CyclesKind {
+		ix = &importsEntry{message: doc.Message}
+		var bad *imports.Error
+		if doc.Kind == imports.Kind {
+			ix.rule, bad = imports.Parse(raw)
+		} else {
+			ix.cycles, bad = imports.ParseCycles(raw)
+		}
 		if bad != nil {
 			return entry{}, &Fault{At: &at, Rule: doc.ID, Cause: fmt.Sprintf("rule %s %s", doc.ID, bad.Cause), Fix: bad.Fix}
 		}
@@ -1019,7 +1041,7 @@ func readRule(dir string, at Place) (entry, *Fault) {
 		for severity.Kind == yaml.AliasNode {
 			severity = *severity.Alias
 		}
-		ix = &importsEntry{rule: rule, fails: severity.Value == severityError, message: doc.Message}
+		ix.fails = severity.Value == severityError
 	}
 
 	sidecar := filepath.Join(testsDir, doc.ID+"-test.yml")
@@ -1180,7 +1202,7 @@ func unusedKeys(raw []byte, used []string) []string {
 	return out
 }
 
-// laterKeys are the keys among keys that the design of imports rules reserves for later releases.
+// laterKeys are the keys among keys that belong to another kind of rule, which an imports rule refuses by name.
 func laterKeys(keys []string) []string {
 	var out []string
 	for _, k := range keys {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -22,9 +23,10 @@ import (
 	"github.com/vicolby/june/internal/imports"
 )
 
-// importsEntry is an imports rule and what a finding of it says.
+// importsEntry is an imports rule or a cycles rule and what a finding of it says. Exactly one of rule and cycles is set.
 type importsEntry struct {
 	rule     *imports.Rule
+	cycles   *imports.CycleRule
 	message  string
 	fails    bool
 	examples importsExamples
@@ -36,6 +38,14 @@ type importsRule struct {
 	fails       bool
 	meta        ruleMeta
 	rule        *imports.Rule
+}
+
+// cyclesRule is a verified cycles rule with the words of its findings.
+type cyclesRule struct {
+	id, message string
+	fails       bool
+	meta        ruleMeta
+	rule        *imports.CycleRule
 }
 
 // importsExamples are the virtual repositories of an imports rule.
@@ -61,8 +71,8 @@ func (e importsExample) names() []string {
 	return names
 }
 
-// HasImports reports whether the set holds imports rules, which Scan does not run and Imports does.
-func (rs *RuleSet) HasImports() bool { return len(rs.imports) > 0 }
+// HasImports reports whether the set holds imports or cycles rules, which Scan does not run and Imports does.
+func (rs *RuleSet) HasImports() bool { return len(rs.imports) > 0 || len(rs.cycles) > 0 }
 
 // Position is a line of a file, the first line of an import statement.
 type Position struct {
@@ -105,6 +115,7 @@ type ImportsRequest struct {
 	// with a trailing slash, "" when it is the root. Files are slash-separated paths relative to Root.
 	Root, At string
 	Files    []string
+	InScope  func(file string) bool
 	// Tree is the repository-root path of every file that exists after the change; it is what imports resolve against.
 	Tree []string
 	// Roots are the repository-root directories absolute imports resolve against; none means the repository root.
@@ -112,6 +123,15 @@ type ImportsRequest struct {
 	// Paths is set only when the change added, renamed or deleted a .py path. Imports then also finds the edges that
 	// path change created, whatever line they sit on.
 	Paths *PathChange
+	// Touched reports whether the change touched a line of one of Files, which is relative to Root like they are.
+	// Without Touched no line is touched.
+	Touched func(file string, line int) bool
+	// Legacy asks for the cycles that the change did not touch, through the statements of Files, which needs the whole repository read.
+	Legacy bool
+	// Rest lists the .py files of the repository after the change that Files do not name, relative to Root, with the files
+	// among them that could not be staged. A cycles rule calls it only when it needs the whole import graph and Paths is not set,
+	// since Paths.Others is the same list. Without Rest the graph holds Files alone.
+	Rest func() ([]string, []Skipped, error)
 }
 
 // PathChange is what Imports needs to find the edges a change created by adding, renaming or deleting .py paths.
@@ -128,11 +148,19 @@ type PathChange struct {
 type ImportsScan struct {
 	Expanded []string
 	Skipped  []Skipped
+	Coverage []Position
 	// Matches are the findings, one per statement and rule, in the order Scan reports matches. File is relative to Root.
 	Matches []Match
 	// Judged lists the first line of every import statement of the files that at least one rule judged.
 	// Entries retain statement multiplicity when several statements share a line.
 	Judged []Position
+	// Rescan lists the files beyond the changed ones whose opt-out comments the caller must read: the other files that an imports rule
+	// judges, and those with a cycles finding the change created.
+	Rescan []string
+	// ParseErrors are the syntax errors in the files a cycles rule read beyond the changed ones and Rescan, which the caller scans anyway.
+	ParseErrors []ParseError
+	// Graph counts the files read as text for the import graph of the cycles rules, 0 when the change left the graph unread.
+	Graph int
 	// Created lists the first line of every statement that at least one rule judged and that has an edge the change
 	// created by a path: it resolves to a file it did not resolve to before, or its importer is a new path. It may sit on an untouched line,
 	// and in a file of Paths.Others.
@@ -152,9 +180,15 @@ type ImportsScan struct {
 // or because a path that came or went retargeted the statement, is created by the change. A match with a created edge has
 // Created set, and the caller fails it on its own line, touched or not.
 func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan, error) {
-	judgedFile := func(f string) bool {
-		return filepath.Ext(f) == pythonExtension && slices.ContainsFunc(rs.imports, func(r importsRule) bool { return r.rule.Judges(req.At + f) })
+	python := func(f string) bool { return filepath.Ext(f) == pythonExtension }
+	inScope := func(f string) bool { return req.InScope == nil || req.InScope(f) }
+	edgeJudged := func(f string) bool {
+		return inScope(f) && python(f) && slices.ContainsFunc(rs.imports, func(r importsRule) bool { return r.rule.Judges(pathpkg.Join(req.At, f)) })
 	}
+	graphJudged := func(f string) bool {
+		return python(f) && slices.ContainsFunc(rs.cycles, func(r cyclesRule) bool { return !r.rule.Ignored(pathpkg.Join(req.At, f)) })
+	}
+	judgedFile := func(f string) bool { return edgeJudged(f) || graphJudged(f) }
 	var files, others []string
 	for _, f := range req.Files {
 		if judgedFile(f) {
@@ -177,20 +211,62 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 	if len(files)+len(others) == 0 {
 		return out, nil
 	}
-	all := slices.Concat(files, others)
-	statements, skipped, err := rs.extract(ctx, req.Root, req.At, all, others)
+	wantParse := len(rs.cycles) > 0
+	first, err := rs.extract(ctx, req.Root, req.At, slices.Concat(files, others), others, wantParse)
 	if err != nil {
 		return ImportsScan{}, err
 	}
-	out.Skipped = append(out.Skipped, skipped...)
-	if req.Paths != nil {
-		leftOut := map[string]bool{}
-		for _, s := range out.Skipped {
-			leftOut[s.File] = true
+	statements, parseErrors := first.statements, first.parseErrors
+	out.Skipped = append(out.Skipped, first.skipped...)
+	resolver := imports.NewResolver(req.Tree, req.Roots)
+
+	// A cycles rule needs the whole repository when the change touched a path, or an import statement that points at a file
+	// of the repository, or when the cycles through the changed files are asked for. A path change has read it already.
+	graph := len(rs.cycles) > 0 && (req.Paths != nil || rs.opensGraph(req, files, statements, resolver))
+	if graph && req.Paths == nil && req.Rest != nil {
+		rest, restSkipped, err := req.Rest()
+		if err != nil {
+			return ImportsScan{}, err
 		}
+		changedFile := make(map[string]bool, len(files))
+		for _, f := range files {
+			changedFile[f] = true
+		}
+		for _, f := range rest {
+			if graphJudged(f) && !changedFile[f] {
+				others = append(others, f)
+			}
+		}
+		for _, s := range restSkipped {
+			if graphJudged(s.File) {
+				out.Skipped = append(out.Skipped, s)
+			}
+		}
+		more, err := rs.extract(ctx, req.Root, req.At, others, others, wantParse)
+		if err != nil {
+			return ImportsScan{}, err
+		}
+		maps.Copy(statements, more.statements)
+		out.Skipped = append(out.Skipped, more.skipped...)
+		parseErrors = append(parseErrors, more.parseErrors...)
+	}
+	all := slices.Concat(files, others)
+	changed := make(map[string]bool, len(files))
+	for _, f := range files {
+		changed[f] = true
+	}
+	leftOut := map[string]bool{}
+	for _, s := range out.Skipped {
+		leftOut[s.File] = true
+	}
+	if req.Paths != nil || graph {
 		out.Expanded = slices.DeleteFunc(slices.Clone(all), func(f string) bool { return leftOut[f] })
 	}
-	resolver := imports.NewResolver(req.Tree, req.Roots)
+	for _, f := range others {
+		if edgeJudged(f) && !leftOut[f] {
+			out.Rescan = append(out.Rescan, f)
+		}
+	}
 	var before *imports.Resolver
 	existed := map[string]bool{}
 	if req.Paths != nil {
@@ -199,39 +275,60 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 			existed[f] = true
 		}
 	}
+	// A statement of the graph, with the edges the change created, for the cycles rules to judge once the graph is whole.
+	type seen struct {
+		file             string // relative to Root
+		st               imports.Statement
+		targets, created []string
+		changed          bool
+	}
+	var graphed []seen
+	var links []imports.Link
 	for _, f := range all {
 		for _, st := range statements[f] {
 			targets := resolver.Resolve(st)
+			if graph {
+				links = append(links, imports.Link{Statement: st, Targets: targets})
+			}
 			var created []string
-			if before != nil {
-				created = createdEdges(st, targets, before, existed)
-			}
 			judged := false
-			for _, r := range rs.imports {
-				if !r.rule.Judges(st.File) || r.rule.Skips(st) {
-					continue
+			if inScope(f) {
+				if before != nil {
+					created = createdEdges(st, targets, before, existed)
 				}
-				judged = true
-				bad := r.rule.Violations(st, targets)
-				if len(bad) == 0 {
-					continue
+				for _, r := range rs.imports {
+					if !r.rule.Judges(st.File) || r.rule.Skips(st) {
+						continue
+					}
+					judged = true
+					bad := r.rule.Violations(st, targets)
+					if len(bad) == 0 {
+						continue
+					}
+					isCreated := len(r.rule.Violations(st, created)) > 0
+					meta := rs.meta[r.id]
+					out.Matches = append(out.Matches, Match{
+						File: f, Line: st.Line, Col: st.Col, Rule: r.id, Fails: r.fails, Created: isCreated,
+						Msg: importsText(r.rule, bad) + ". " + r.message, Authored: r.message + "\x00" + strings.Join(bad, "\n"),
+						Note: meta.note, URL: meta.url,
+					})
 				}
-				isCreated := len(r.rule.Violations(st, created)) > 0
-				meta := rs.meta[r.id]
-				out.Matches = append(out.Matches, Match{
-					File: f, Line: st.Line, Col: st.Col, Rule: r.id, Fails: r.fails, Created: isCreated,
-					Msg: importsText(r.rule, bad) + ". " + r.message, Authored: r.message + "\x00" + strings.Join(bad, "\n"),
-					Note: meta.note, URL: meta.url,
-				})
+				if graph {
+					graphed = append(graphed, seen{f, st, targets, created, changed[f]})
+				}
 			}
+			judged = judged || slices.ContainsFunc(rs.cycles, func(r cyclesRule) bool { return !r.rule.Ignored(st.File) && !r.rule.Skips(st) })
 			if !judged {
 				continue
 			}
 			at := Position{File: f, Line: st.Line}
-			if len(created) > 0 {
-				out.Created = append(out.Created, at)
+			out.Coverage = append(out.Coverage, at)
+			if inScope(f) {
+				if len(created) > 0 {
+					out.Created = append(out.Created, at)
+				}
+				out.Judged = append(out.Judged, at)
 			}
-			out.Judged = append(out.Judged, at)
 			if len(targets) == 0 {
 				if dirs := resolver.Elsewhere(st); len(dirs) > 0 {
 					out.Missed = append(out.Missed, Missed{Position: at, Dirs: dirs})
@@ -239,11 +336,103 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 			}
 		}
 	}
-	if len(out.Judged) > 0 {
+	if graph {
+		for _, f := range out.Expanded {
+			if graphJudged(f) {
+				out.Graph++
+			}
+		}
+		rescan := map[string]bool{}
+		for _, f := range out.Rescan {
+			rescan[f] = true
+		}
+		for _, r := range rs.cycles {
+			g := r.rule.Graph(links)
+			meta := rs.meta[r.id]
+			reportable := func(s seen, created bool) bool {
+				return created || s.changed && (req.Legacy || req.Touched != nil && req.Touched(s.file, s.st.Line))
+			}
+			sites := map[Position]bool{}
+			for _, s := range graphed {
+				if !reportable(s, len(s.created) > 0) {
+					continue
+				}
+				if reportable(s, g.HasCycle(s.st, s.created)) && g.HasCycle(s.st, s.targets) {
+					sites[Position{File: s.file, Line: s.st.Line}] = true
+				}
+			}
+			for _, s := range graphed {
+				if !sites[Position{File: s.file, Line: s.st.Line}] || !g.HasCycle(s.st, s.targets) {
+					continue
+				}
+				isCreated := g.HasCycle(s.st, s.created)
+				m := Match{
+					File: s.file, Line: s.st.Line, Col: s.st.Col, Rule: r.id, Fails: r.fails, Created: isCreated,
+					Note: meta.note, URL: meta.url,
+				}
+				if reportable(s, isCreated) {
+					m.cycle = &cycleMatch{graph: g, statement: s.st, targets: s.targets, message: r.message}
+				}
+				out.Matches = append(out.Matches, m)
+				if isCreated && !s.changed && !rescan[s.file] {
+					rescan[s.file] = true
+					out.Rescan = append(out.Rescan, s.file)
+				}
+			}
+		}
+		for _, pe := range parseErrors {
+			if !changed[pe.File] && !rescan[pe.File] {
+				out.ParseErrors = append(out.ParseErrors, pe)
+			}
+		}
+	}
+	if len(out.Coverage) > 0 {
 		out.EmptyRoots = resolver.EmptyRoots()
 	}
 	slices.SortStableFunc(out.Matches, CompareMatches)
 	return out, nil
+}
+
+type cycleMatch struct {
+	graph     *imports.Graph
+	statement imports.Statement
+	targets   []string
+	message   string
+}
+
+// Description returns the message and its authored fingerprint text. Cycle descriptions are rendered on demand so
+// unreported matches retained for opt-out cardinality do not construct return paths.
+func (m Match) Description() (string, string) {
+	if m.cycle == nil {
+		return m.Msg, m.Authored
+	}
+	c := m.cycle
+	cycles := c.graph.Cycles(c.statement, c.targets)
+	return cyclesText(cycles) + ". " + c.message, c.message + "\x00" + strings.Join(cycles, "\n")
+}
+
+// opensGraph reports whether the change makes the cycles rules read the whole repository: a statement of the changed files
+// that points at a file of the repository sits on a touched line, or the legacy cycles through them are asked for.
+func (rs *RuleSet) opensGraph(req ImportsRequest, files []string, statements map[string][]imports.Statement, resolver *imports.Resolver) bool {
+	for _, f := range files {
+		for _, st := range statements[f] {
+			if !req.Legacy && (req.Touched == nil || !req.Touched(f, st.Line)) {
+				continue
+			}
+			if slices.ContainsFunc(rs.cycles, func(r cyclesRule) bool { return !r.rule.Ignored(st.File) && !r.rule.Skips(st) }) && len(resolver.Resolve(st)) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cyclesText says which cycles a statement lies on, such as "import cycle app/payments -> app/orders -> app/payments".
+func cyclesText(cycles []string) string {
+	if len(cycles) == 1 {
+		return "import cycle " + cycles[0]
+	}
+	return "import cycles " + strings.Join(cycles, "; ")
 }
 
 // createdEdges are the targets of the statement that its importer did not reach before the change. A statement of a new
@@ -278,24 +467,38 @@ var extractionRules = map[string]string{
 	extractCondID:   "rule:\n  any:\n    - kind: import_statement\n    - kind: import_from_statement\n  inside:\n    any:\n      - kind: try_statement\n      - kind: if_statement\n    stopBy: end\n",
 }
 
+// extraction is what one pass over files found.
+type extraction struct {
+	// statements are the import statements by file, each file's in source order. A file that cannot be read as text has none.
+	statements map[string][]imports.Statement
+	skipped    []Skipped
+	// parseErrors are the syntax errors of the files, only when the pass was asked for them.
+	parseErrors []ParseError
+}
+
 // extract reads the import statements of files, which are relative to root and sit at+file under the repository root.
-// It returns them by file, each file's in source order. A file that cannot be read as text has none.
-func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others []string) (map[string][]imports.Statement, []Skipped, error) {
+// With parse it also finds the syntax errors that limit what the statements say.
+func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others []string, parse bool) (extraction, error) {
 	scratch, err := scratchDir()
 	if err != nil {
-		return nil, nil, errScanSetup
+		return extraction{}, errScanSetup
 	}
 	defer func() { _ = os.RemoveAll(scratch) }() // Best-effort scratch cleanup cannot change the extraction.
 	if err := writeConfig(scratch); err != nil {
-		return nil, nil, errScanSetup
+		return extraction{}, errScanSetup
 	}
 	if err := writeFile(filepath.Join(scratch, treeDir, "sgconfig.yml"), []byte("ruleDirs: [../rules]\nutilDirs: [../utils]\n")); err != nil {
-		return nil, nil, errScanSetup
+		return extraction{}, errScanSetup
 	}
 	for id, body := range extractionRules {
 		doc := "id: " + id + "\nlanguage: python\nseverity: hint\nmessage: import\n" + body
 		if err := os.WriteFile(filepath.Join(scratch, "rules", id+".yml"), []byte(doc), 0o644); err != nil {
-			return nil, nil, errScanSetup
+			return extraction{}, errScanSetup
+		}
+	}
+	if parse {
+		if err := os.WriteFile(filepath.Join(scratch, "rules", parseErrorID+".yml"), []byte(parseErrorRule), 0o644); err != nil {
+			return extraction{}, errScanSetup
 		}
 	}
 	byStaged := map[string]int{}
@@ -306,8 +509,9 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 	}
 	var skipped []Skipped
 	for i, f := range files {
-		if !filepath.IsLocal(filepath.FromSlash(f)) {
-			return nil, nil, errors.New("a Python file is not inside the scanned tree")
+		own := pathpkg.Join(at, f)
+		if pathpkg.IsAbs(f) || !filepath.IsLocal(filepath.FromSlash(own)) {
+			return extraction{}, errors.New("a Python file is not inside the scanned tree")
 		}
 		name := filepath.Join(root, filepath.FromSlash(f))
 		if optional[f] {
@@ -331,7 +535,7 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 				skipped = append(skipped, Skipped{File: f, Reason: "it cannot be read", Fix: "check its permissions and save it as a readable file"})
 				continue
 			}
-			return nil, nil, &ReadError{File: f}
+			return extraction{}, &ReadError{File: f}
 		}
 		source, reason := toUTF8(source)
 		if reason != "" {
@@ -339,26 +543,27 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 			continue
 		}
 		source = bytes.ReplaceAll(source, []byte(suppressionMarker), []byte("ast_grep_ignore"))
-		name, err = stageSource(filepath.Join(scratch, treeDir), at+f, i, source)
+		name, err = stageSource(filepath.Join(scratch, treeDir), own, i, source)
 		if err != nil {
-			return nil, nil, errScanSetup
+			return extraction{}, errScanSetup
 		}
 		byStaged[name] = i
 		staged++
 	}
 	out := map[string][]imports.Statement{}
 	if staged == 0 {
-		return out, skipped, nil
+		return extraction{statements: out, skipped: skipped}, nil
 	}
 	stdout, err := rs.run(ctx, scratch, treeDir, filepath.Join(scratch, treeDir, "sgconfig.yml"), "scan", "--json=stream", ".")
 	if err != nil {
-		return nil, nil, err
+		return extraction{}, err
 	}
 	type found struct {
 		imports.Statement
 		start, end int
 	}
 	type block struct{ start, end int }
+	var parseErrors []ParseError
 	statements := map[int][]found{}
 	typing := map[int][]block{}
 	marks := map[int]map[string]map[int]bool{} // file, rule, start offset
@@ -370,6 +575,7 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 			Range  struct {
 				ByteOffset struct{ Start, End int }
 				Start      struct{ Line, Column int }
+				End        struct{ Line, Column int }
 			} `json:"range"`
 			MetaVariables struct {
 				Single map[string]struct{ Text string }
@@ -380,16 +586,22 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return nil, nil, errors.New("ast-grep scan returned unreadable output")
+			return extraction{}, errors.New("ast-grep scan returned unreadable output")
 		}
 		i, ok := byStaged[strings.TrimPrefix(filepath.ToSlash(m.File), "./")]
 		if !ok {
-			return nil, nil, errors.New("ast-grep scan returned unreadable output")
+			return extraction{}, errors.New("ast-grep scan returned unreadable output")
 		}
 		start, end := m.Range.ByteOffset.Start, m.Range.ByteOffset.End
 		switch m.RuleID {
+		case parseErrorID:
+			to := m.Range.End.Line + 1
+			if m.Range.End.Column == 0 && m.Range.End.Line > m.Range.Start.Line {
+				to = m.Range.End.Line // the node ends at the start of the next line
+			}
+			parseErrors = append(parseErrors, ParseError{File: files[i], From: m.Range.Start.Line + 1, To: to})
 		case extractFromID, extractPlainID:
-			st := imports.Statement{File: at + files[i], Line: m.Range.Start.Line + 1, Col: m.Range.Start.Column + 1, From: m.RuleID == extractFromID}
+			st := imports.Statement{File: pathpkg.Join(at, files[i]), Line: m.Range.Start.Line + 1, Col: m.Range.Start.Column + 1, From: m.RuleID == extractFromID}
 			var texts []string
 			for _, n := range m.MetaVariables.Multi["NAMES"] {
 				texts = append(texts, n.Text)
@@ -420,7 +632,7 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 			out[files[i]] = append(out[files[i]], s.Statement)
 		}
 	}
-	return out, skipped, nil
+	return extraction{statements: out, skipped: skipped, parseErrors: parseErrors}, nil
 }
 
 // importNames keeps the imported names of the pieces ast-grep captured: it drops the commas, parentheses, line
@@ -655,10 +867,11 @@ func (rs *RuleSet) runExamples(ctx context.Context, entries []entry) ([][][]exam
 	if n == 0 {
 		return found, nil
 	}
-	statements, _, err := rs.extract(ctx, root, "", files, nil)
+	extracted, err := rs.extract(ctx, root, "", files, nil, false)
 	if err != nil {
 		return nil, err
 	}
+	statements := extracted.statements
 	n = 0
 	for i, e := range entries {
 		if e.ix == nil {
@@ -670,11 +883,26 @@ func (rs *RuleSet) runExamples(ctx context.Context, entries []entry) ([][][]exam
 			names := ex.names()
 			resolver := imports.NewResolver(names, nil)
 			var out []exampleFinding
+			var links []imports.Link
 			for _, name := range names {
 				for _, st := range statements[prefix+name] {
 					st.File = name
-					if bad := e.ix.rule.Violations(st, resolver.Resolve(st)); len(bad) > 0 {
+					targets := resolver.Resolve(st)
+					links = append(links, imports.Link{Statement: st, Targets: targets})
+					if e.ix.cycles != nil {
+						continue
+					}
+					if bad := e.ix.rule.Violations(st, targets); len(bad) > 0 {
 						out = append(out, exampleFinding{Position: Position{File: name, Line: st.Line}, text: importsText(e.ix.rule, bad)})
+					}
+				}
+			}
+			if e.ix.cycles != nil {
+				// Every file of an example is new and every line touched, so each statement on a cycle is a finding.
+				g := e.ix.cycles.Graph(links)
+				for _, l := range links {
+					if cycles := g.Cycles(l.Statement, l.Targets); len(cycles) > 0 {
+						out = append(out, exampleFinding{Position: Position{File: l.Statement.File, Line: l.Statement.Line}, text: cyclesText(cycles)})
 					}
 				}
 			}

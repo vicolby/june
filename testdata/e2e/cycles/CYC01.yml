@@ -1,0 +1,8 @@
+id: CYC01
+kind: cycles
+severity: error
+message: "Modules must not import each other in a circle. Fix: move the shared code to app/core, or import it inside the function that needs it."
+note: A circle makes the import order matter.
+among: app/{module}/
+ignores: [tests/**, app/core/**]
+skip: [type_checking, function_local]
