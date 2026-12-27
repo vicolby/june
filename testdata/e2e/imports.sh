@@ -384,7 +384,8 @@ printf 'from app.orders import models\n' > "$cyc/app/payments/service.py"
 git -C "$cyc" add app/payments/service.py
 printf 'x = 1\n' > "$cyc/app/orders/service.py"
 status=0
-(cd "$cyc" && PRE_COMMIT=1 "$june") > "$out" 2>&1 || status=$?
+# Runner CI bases and inherited hook ranges must not override this staged invocation.
+(cd "$cyc" && env -u GITHUB_ACTIONS -u GITLAB_CI -u PRE_COMMIT_FROM_REF -u PRE_COMMIT_TO_REF PRE_COMMIT=1 "$june") > "$out" 2>&1 || status=$?
 cat "$out"
 [ "$status" = 1 ] || fail "the staged run did not read the index: exit $status, want 1"
 grep -q '^app/payments/service.py:1:1: CYC01 import cycle app/payments -> app/orders -> app/payments\.' "$out" || fail "the staged run did not report the circle"
