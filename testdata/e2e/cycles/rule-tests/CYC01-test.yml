@@ -1,0 +1,21 @@
+id: CYC01
+valid:
+  - files:
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "from app.core import db"
+      app/core/db.py: ""
+  - files: # the function-local import is no edge
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "def f():\n    from app.orders import service"
+  - files: # the shared core is in ignores
+      app/orders/service.py: "from app.core import db"
+      app/core/db.py: "from app.orders import service"
+invalid:
+  - files:
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "from app.orders import service"
+    reports: [app/orders/service.py:1, app/payments/service.py:1]
+  - files: # a circle of three modules
+      app/orders/service.py: "from app.payments import service"
+      app/payments/service.py: "from app.billing import service"
+      app/billing/service.py: "from app.orders import service"

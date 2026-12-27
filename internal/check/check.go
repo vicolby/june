@@ -151,7 +151,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 	}
 	var imported rules.ImportsScan
 	if rs.HasImports() {
-		if imported, err = judgeImports(ctx, env, rs, proj, skip, tree, sc, files, root, post, &scanned); err != nil {
+		if imported, err = judgeImports(ctx, env, rs, proj, skip, tree, sc, files, root, post, touched, req.Legacy, &scanned); err != nil {
 			return out.settle(ctx, err)
 		}
 	}

@@ -459,7 +459,7 @@ func TestLaterKeysOfAnImportsRuleRefuseTheWholeRun(t *testing.T) {
 	edit(t, env, "app/orders/service.py", "x = 2\n")
 	commit(t, env)
 	res := against(t, env, "main")
-	if res.Exit != 2 || !strings.Contains(string(res.Out), `rule LAYER01 has the key "among", which an imports rule does not read in this release. Fix: remove it`) {
+	if res.Exit != 2 || !strings.Contains(string(res.Out), `rule LAYER01 has the key "among", which belongs to kind: cycles and not to an imports rule. Fix: remove it`) {
 		t.Errorf("Exit = %d, Out =\n%s", res.Exit, res.Out)
 	}
 }

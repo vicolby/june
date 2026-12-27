@@ -75,18 +75,6 @@ func TestLoadImportsRuleBesideOrdinaryAndStructureRules(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesTheKeyOfALaterSliceByName(t *testing.T) {
-	for _, key := range []string{"among"} {
-		files := layerFiles()
-		files["LAYER01.yml"] = layerRule + key + ": app/{module}/\n"
-		faults := faultsOf(t, files)
-		want := "rule LAYER01 has the key \"" + key + "\", which an imports rule does not read in this release"
-		if len(faults) != 1 || faults[0].Cause != want || faults[0].Rule != "LAYER01" || faults[0].Fix == "" {
-			t.Errorf("%s: faults = %+v, want one with the cause %q", key, faults, want)
-		}
-	}
-}
-
 func TestLoadRefusesAnUnknownKeyOfAnImportsRuleByName(t *testing.T) {
 	files := layerFiles()
 	files["LAYER01.yml"] = layerRule + "forbidden: [x]\nlanguage: python\n"

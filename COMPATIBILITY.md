@@ -8,8 +8,8 @@ june is at 0.x. Until 1.0, anything below can change in a minor release, and the
 
 | Code | Meaning |
 | --- | --- |
-| `0` | No unsuppressed error-severity code finding on a touched line, non-legacy structure finding, or eligible [import finding](docs/reference.md#import-rules). |
-| `1` | An unsuppressed error-severity code finding on a touched line, non-legacy structure finding, or eligible [import finding](docs/reference.md#import-rules). |
+| `0` | No unsuppressed error-severity code finding on a touched line, non-legacy structure finding, or eligible [import finding](docs/reference.md#import-rules) or [cycle finding](docs/reference.md#cycle-rules). |
+| `1` | An unsuppressed error-severity code finding on a touched line, non-legacy structure finding, or eligible [import finding](docs/reference.md#import-rules) or [cycle finding](docs/reference.md#cycle-rules). |
 | `2` | No verdict: bad usage, bad rules, no base, shallow clone, missing or unsupported `ast-grep`. |
 
 No other code is used for a verdict. Warnings, `--legacy` lines and opt-outs never change the code. A run that cannot give a verdict exits 2 and never 0.
@@ -24,7 +24,7 @@ A change-check verdict carries this summary. It closes the text, GitHub and GitL
 june: <N> error[s], <N> warning[s], <N> opt-out[s]; checked <N> file[s], <N> changed line[s][; <details>]
 ```
 
-The prefix up to `changed line[s]` and the order of its fields are stable, so a script can read the counts. Details can include coverage notes, `base <label> (<source>)`, excluded-file counts, legacy counts, the number of structure directories checked and the number of import statements checked. The base detail appears only for Git-derived scope; `--changed-lines` omits it. Details are for people: their wording can change in any minor release, and a script must not match on them. Verification has a different summary, described in [Writing rules](docs/writing-rules.md#verify-one-rule).
+The prefix up to `changed line[s]` and the order of its fields are stable, so a script can read the counts. Details can include coverage notes, `base <label> (<source>)`, excluded-file counts, legacy counts, the number of structure directories checked, the number of import statements checked and the number of files in the import graph of a cycles rule. The base detail appears only for Git-derived scope; `--changed-lines` omits it. Details are for people: their wording can change in any minor release, and a script must not match on them. Verification has a different summary, described in [Writing rules](docs/writing-rules.md#verify-one-rule).
 
 Rule and scope refusals omit the summary and may report multiple failures. Text failure lines read `june: error: <cause>. Fix: <instruction>`; JSON and SARIF encode failures in their documents. CLI failures, including bad usage and report-write errors, print text to stderr regardless of format. A report-write error can follow an already rendered summary.
 
@@ -83,7 +83,7 @@ The action, hook and install script are versioned with june, and their other con
 
 ## Rules layout (Stable)
 
-- `.june/rules/*.yml` or `*.yaml`: one ast-grep rule per file directly in the directory, `language: python`, one [structure rule](#structure-rules-not-stable) (`kind: structure`), or one [imports rule](#import-rules-not-stable) (`kind: imports`). The filename need not match the rule id. `--rules DIR` replaces the directory and may repeat.
+- `.june/rules/*.yml` or `*.yaml`: one ast-grep rule per file directly in the directory, `language: python`, one [structure rule](#structure-rules-not-stable) (`kind: structure`), one [imports rule](#import-rules-not-stable) (`kind: imports`), or one [cycles rule](#cycle-rules-not-stable) (`kind: cycles`). The filename need not match the rule id. `--rules DIR` replaces the directory and may repeat.
 - `.june/rules/rule-tests/<id>-test.yml`: one YAML document with the rule's exact `id` and non-empty `valid` and `invalid` lists of source snippets. Examples are checked before any verdict; see [Writing rules](docs/writing-rules.md#anatomy-of-a-rule).
 - `.june/rules/utils/*.yml` or `*.yaml`: shared utility rules, used with `matches`.
 - `.june/config.yml`: optional `rules`, `base`, `exclude` and `roots` defaults, resolved from the repository root, following the [config file](docs/reference.md#config-file) and the [exclusion contract](docs/reference.md#excluding-paths). Unknown keys are refused, and so is `.june/config.yaml`: the file is only ever `config.yml`, and the refusal says to rename it. `june init [--ci github|gitlab]` writes the starter layout and one CI snippet, create-only; see [Setting up](docs/reference.md#setting-up). Positional paths (`june [paths]`) narrow a check to files and directories relative to the working directory, spelled as the repository spells them.
@@ -109,9 +109,19 @@ A rule file with `kind: imports` is judged by june itself over import statements
 - Imports that resolve to no file of the repository are not edges. A root that june cannot use is a warning with the code `june/imports`, and never changes the exit code.
 - An example is a `files` map, and a rule whose examples misbehave is refused, with the same `example` field in the JSON diagnostics.
 
+## Cycle rules (not Stable)
+
+A rule file with `kind: cycles` is judged by june itself over the import graph of the repository; its keys, examples and behavior are described in the [reference](docs/reference.md#cycle-rules). This kind is new and is not Stable: its schema (`among`, `ignores`, `skip`), the definition of a node, which edges count as the change's, when the whole repository is read, the shortest-cycle text of a finding, the `cycles: N files in the import graph` summary detail and the virtual-repository examples can change in any release before 1.0, and the release notes name the change. It shares the resolution of an import to a file, the `roots` key and the `june/imports`, `june/encoding` and `june/parse` coverage notices with [import rules](#import-rules-not-stable). What already holds, because it is the contract of every rule:
+
+- `id`, `severity`, `message`, `note` and `url` mean what they mean for an ast-grep rule, and the id namespace is shared.
+- A finding is a `finding` in JSON with `rule`, the `file` of the importing file and the `line` and `column` of the first character of the import statement. It is an annotation, a SARIF result and a GitLab Code Quality entry like any finding, and its fingerprint hashes the repository-root path, the rule id and the text a person wrote: the rule's message and the cycle. It never hashes the line or june's own words.
+- A cycle that the change did not touch never fails and never changes the exit code: it is listed only with `--legacy`. A coverage notice for a file the graph could not read, or a root that resolves nothing, never changes the exit code either.
+- A change that adds an edge on a cycle fails, including a second edge inside a cycle that already exists. Suppression follows the [opt-out contract](docs/reference.md#opt-outs).
+- An example is a `files` map, and a rule whose examples misbehave is refused, with the same `example` field in the JSON diagnostics.
+
 ## Rule ids (Stable)
 
-A rule id is the contract between a rule file, its sidecar, an opt-out comment, a finding and a report. june never renames one and never reuses one for a different meaning. Ids must be unique ignoring case. The reserved namespace follows the [reference](docs/reference.md#rules). june's own codes are `june/encoding`, `june/parse` and `june/opt-out`, and `june/imports` for the coverage notice of [import rules](#import-rules-not-stable), which is not Stable; the others are Stable and appear wherever a rule id does (`rule` in JSON, `check_name` in GitLab, `ruleId` in SARIF, the annotation `title` in GitHub). New codes may be added in that namespace in a minor release. The `june new` id syntax is documented in [Writing rules](docs/writing-rules.md#scaffold). Ids in your rules directory are yours: renaming one breaks the opt-outs and the report fingerprints that name it, so retire an id instead of reusing it.
+A rule id is the contract between a rule file, its sidecar, an opt-out comment, a finding and a report. june never renames one and never reuses one for a different meaning. Ids must be unique ignoring case. The reserved namespace follows the [reference](docs/reference.md#rules). june's own codes are `june/encoding`, `june/parse` and `june/opt-out`, and `june/imports` for the coverage notice of [import rules](#import-rules-not-stable) and [cycle rules](#cycle-rules-not-stable), which are not Stable; the others are Stable and appear wherever a rule id does (`rule` in JSON, `check_name` in GitLab, `ruleId` in SARIF, the annotation `title` in GitHub). New codes may be added in that namespace in a minor release. The `june new` id syntax is documented in [Writing rules](docs/writing-rules.md#scaffold). Ids in your rules directory are yours: renaming one breaks the opt-outs and the report fingerprints that name it, so retire an id instead of reusing it.
 
 ## Opt-outs (Stable)
 

@@ -57,6 +57,8 @@ type counts struct {
 	structureDirs int
 	// importStatements counts the import statements that the imports rules judged on touched lines, and those with an edge the change created by a path.
 	importStatements int
+	// graphFiles counts the files read as text for the import graph of the cycles rules, 0 when the graph was not read.
+	graphFiles int
 	// excluded counts the files the exclude list kept out.
 	excluded int
 	// base and source name where the touched lines were measured from, "" and sourceNone for a supplied list.
@@ -91,6 +93,7 @@ func adjudicate(j judgment) verdict {
 	v.matches(j, optedOut, legacyOptedOut)
 	v.parseNotices(j)
 	v.importNotices(j)
+	v.counts.graphFiles = j.imports.Graph
 	v.coverage(j, unreadable)
 	if j.pullRequest && v.counts.lines == 0 && v.counts.importStatements == 0 {
 		v.emptyPullRequest = true
@@ -209,6 +212,10 @@ func (v *verdict) parseNotices(j judgment) {
 // and never change the exit, since an edge june cannot see only costs a finding. Each is placed on the first statement it concerns.
 func (v *verdict) importNotices(j judgment) {
 	var first *rules.Position
+	expanded := make(map[string]bool, len(j.imports.Expanded))
+	for _, f := range j.imports.Expanded {
+		expanded[f] = true
+	}
 	created := map[rules.Position]int{}
 	for _, p := range j.imports.Created {
 		created[p]++
@@ -223,7 +230,7 @@ func (v *verdict) importNotices(j judgment) {
 				first = &p
 			}
 		}
-		if first == nil && slices.Contains(j.imports.Expanded, p.File) {
+		if first == nil && expanded[p.File] {
 			first = &p
 		}
 	}
@@ -246,7 +253,7 @@ func (v *verdict) importNotices(j judgment) {
 	dirs := map[string]bool{}
 	n := 0
 	for _, m := range j.imports.Missed {
-		if !j.touched.has(m.File, m.Line) && !slices.Contains(j.imports.Expanded, m.File) {
+		if !j.touched.has(m.File, m.Line) && !expanded[m.File] {
 			continue
 		}
 		n++
@@ -317,6 +324,9 @@ func summaryFor(c counts) string {
 	}
 	if c.importStatements > 0 {
 		sum += "; imports: " + count(c.importStatements, "statement") + " checked"
+	}
+	if c.graphFiles > 0 {
+		sum += "; cycles: " + count(c.graphFiles, "file") + " in the import graph"
 	}
 	if c.structureDirs == 0 && c.scanned == 0 && c.excluded == 0 && c.importStatements == 0 {
 		sum += "; note: no changed Python files found - june reads .py files only, not .pyi or scripts without an extension - so if some were expected, check --base and the checkout"

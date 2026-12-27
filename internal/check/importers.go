@@ -14,18 +14,34 @@ import (
 // blobsPerRead bounds how many blobs one git process reads and one batch holds in memory.
 const blobsPerRead = 2000
 
-// judgeImports evaluates the imports rules over the changed files, and over the importers a path change retargeted. It
-// merges their matches into scanned, with the opt-outs and coverage of the importers that no scan read. root holds the changed files.
+// judgeImports evaluates the imports and cycles rules over the changed files, over the importers a path change retargeted, and
+// for the cycles rules over the whole import graph when the change touches an import or a path. It merges their matches into
+// scanned, with the opt-outs and coverage of the files that no scan read. root holds the changed files.
 // A refusal is a complete "<cause>. Fix: <instruction>" sentence.
-func judgeImports(ctx context.Context, env Env, rs *rules.RuleSet, proj project, skip *excluder, tree repoTree, sc scope, files []string, root string, post *postImage, scanned *rules.Scanned) (rules.ImportsScan, error) {
-	change, err := pathChange(ctx, env, proj, skip, tree, sc, files, post)
+func judgeImports(ctx context.Context, env Env, rs *rules.RuleSet, proj project, skip *excluder, tree repoTree, sc scope, files []string, root string, post *postImage, touched touchedSet, legacy bool, scanned *rules.Scanned) (rules.ImportsScan, error) {
+	// The unchanged files are listed, and staged for a staged or ref run, at most once, by whichever rule needs them first.
+	var others []string
+	var othersSkipped []rules.Skipped
+	var othersErr error
+	var listed bool
+	unchanged := func() ([]string, []rules.Skipped, error) {
+		if !listed {
+			listed = true
+			others, othersSkipped, othersErr = unchangedPython(ctx, env, proj, skip, tree, sc, files, post)
+		}
+		return others, othersSkipped, othersErr
+	}
+	change, err := pathChange(tree, unchanged)
 	if err != nil {
 		return rules.ImportsScan{}, err
 	}
 	if dir := post.Dir(); dir != "" {
 		root = dir // a staged or ref run read its importers there too
 	}
-	imported, err := rs.Imports(ctx, rules.ImportsRequest{Root: root, At: proj.prefix, Files: files, Tree: tree.files, Roots: proj.importRoots(), Paths: change})
+	imported, err := rs.Imports(ctx, rules.ImportsRequest{
+		Root: root, At: proj.prefix, Files: files, Tree: tree.files, Roots: proj.importRoots(), Paths: change,
+		Touched: touched.has, Legacy: legacy, Rest: unchanged,
+	})
 	if err != nil {
 		return rules.ImportsScan{}, importsFailure(err, "reading imports")
 	}
@@ -35,7 +51,8 @@ func judgeImports(ctx context.Context, env Env, rs *rules.RuleSet, proj project,
 			scanned.Skipped = append(scanned.Skipped, s)
 		}
 	}
-	beyond := slices.DeleteFunc(slices.Clone(imported.Expanded), func(f string) bool { return slices.Contains(files, f) })
+	scanned.ParseErrors = append(scanned.ParseErrors, imported.ParseErrors...)
+	beyond := slices.DeleteFunc(slices.Clone(imported.Rescan), func(f string) bool { return slices.Contains(files, f) })
 	if len(beyond) > 0 {
 		more, err := rs.Scan(ctx, root, proj.prefix, beyond)
 		if err != nil {
@@ -65,10 +82,9 @@ func (c pathChanges) touchesPython() bool {
 }
 
 // pathChange is what the imports rules need to find the edges a path change created: the files before it, and the
-// importers it did not touch. The caller owns the staged post-image the importers were written to and closes it.
-// Importers are relative to the working directory, below it and not excluded. A refusal is a complete
-// "<cause>. Fix: <instruction>" sentence.
-func pathChange(ctx context.Context, env Env, proj project, skip *excluder, tree repoTree, sc scope, touched []string, post *postImage) (*rules.PathChange, error) {
+// importers it did not touch, which unchanged lists. It is nil when the change added, renamed or deleted no .py path.
+// A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func pathChange(tree repoTree, unchanged func() ([]string, []rules.Skipped, error)) (*rules.PathChange, error) {
 	if !tree.paths.touchesPython() {
 		return nil, nil
 	}
@@ -82,6 +98,18 @@ func pathChange(ctx context.Context, env Env, proj project, skip *excluder, tree
 	for _, p := range tree.paths.deleted {
 		before[p] = true
 	}
+	others, skipped, err := unchanged()
+	if err != nil {
+		return nil, err
+	}
+	return &rules.PathChange{Before: slices.Sorted(maps.Keys(before)), Others: others, Skipped: skipped}, nil
+}
+
+// unchangedPython lists the .py files that exist after the change and that its touched files do not name: the importers
+// an untouched line may have made part of an edge, and the files of the import graph. The caller owns the staged post-image
+// the files of a staged or ref run are written to and closes it. They are relative to the working directory, below it and
+// not excluded. A refusal is a complete "<cause>. Fix: <instruction>" sentence.
+func unchangedPython(ctx context.Context, env Env, proj project, skip *excluder, tree repoTree, sc scope, touched []string, post *postImage) ([]string, []rules.Skipped, error) {
 	changed := map[string]bool{}
 	for _, f := range touched {
 		changed[f] = true
@@ -94,15 +122,10 @@ func pathChange(ctx context.Context, env Env, proj project, skip *excluder, tree
 			others = append(others, rel)
 		}
 	}
-	var err error
-	var skipped []rules.Skipped
-	if sc.image != nil {
-		others, skipped, err = stageImporters(ctx, env, *sc.image, proj.prefix, others, post)
+	if sc.image == nil {
+		return others, nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &rules.PathChange{Before: slices.Sorted(maps.Keys(before)), Others: others, Skipped: skipped}, nil
+	return stageImporters(ctx, env, *sc.image, proj.prefix, others, post)
 }
 
 // stageImporters writes the files of a staged or ref run as the change leaves them, from the index or the to-ref and never
