@@ -226,15 +226,16 @@ func TestImportsFindsTheStatementsOnACycleWithTheCycleInTheWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := positionsOf(res), []string{"app/orders/service.py:1:1 created=false", "app/payments/service.py:2:1 created=false"}; !slices.Equal(got, want) {
+	if got, want := positionsOf(res), []string{"app/orders/service.py:1:1 created=false"}; !slices.Equal(got, want) {
 		t.Errorf("matches = %v, want %v", got, want)
 	}
 	m := res.Matches[0]
-	if want := "import cycle app/orders -> app/payments -> app/orders. Modules must not import each other in a circle. Fix: move the shared code to app/core."; m.Msg != want || !m.Fails || m.Note != "Cycles make import order matter." || m.URL != "https://example.com/cycles" {
+	msg, authored := m.Description()
+	if want := "import cycle app/orders -> app/payments -> app/orders. Modules must not import each other in a circle. Fix: move the shared code to app/core."; msg != want || !m.Fails || m.Note != "Cycles make import order matter." || m.URL != "https://example.com/cycles" {
 		t.Errorf("match = %+v, want the message %q with the rule's note and url", m, want)
 	}
-	if want := "Modules must not import each other in a circle. Fix: move the shared code to app/core.\x00app/orders -> app/payments -> app/orders"; m.Authored != want {
-		t.Errorf("Authored = %q, want the message and the cycle, never the line: %q", m.Authored, want)
+	if want := "Modules must not import each other in a circle. Fix: move the shared code to app/core.\x00app/orders -> app/payments -> app/orders"; authored != want {
+		t.Errorf("Authored = %q, want the message and the cycle, never the line: %q", authored, want)
 	}
 	if res.Graph != 5 {
 		t.Errorf("Graph = %d, want the 5 files read: two services and three inits, but not core and tests, which the rule ignores", res.Graph)
@@ -259,6 +260,33 @@ func TestImportsReadsNoGraphWhenNoImportLineIsTouched(t *testing.T) {
 	}
 }
 
+func TestCyclesDoNotMaterializeAnUnrelatedLegacyRing(t *testing.T) {
+	rs := cyclesSet(t, strings.Replace(cycleRule, "among: app/{module}/\n", "", 1))
+	const n = 1024
+	files := map[string]string{"added.py": ""}
+	var before []string
+	for i := range n {
+		file := "m" + strconv.Itoa(i) + ".py"
+		files[file] = "import m" + strconv.Itoa((i+1)%n) + "\n"
+		before = append(before, file)
+	}
+	root := tree(t, files)
+	for _, legacy := range []bool{false, true} {
+		t.Run("legacy="+strconv.FormatBool(legacy), func(t *testing.T) {
+			res, err := rs.Imports(context.Background(), rules.ImportsRequest{
+				Root: root, Files: []string{"added.py"}, Tree: names(files), Legacy: legacy,
+				Paths: &rules.PathChange{Before: before, Others: before},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Matches) != 0 || res.Graph != n+1 {
+				t.Errorf("matches = %d, graph files = %d, want no retained matches from the %d-file legacy ring", len(res.Matches), res.Graph, n)
+			}
+		})
+	}
+}
+
 func TestImportsReadsTheGraphForAnUntouchedFileOnlyWithLegacy(t *testing.T) {
 	rs := cyclesSet(t, cycleRule)
 	root := tree(t, ringFiles)
@@ -272,7 +300,7 @@ func TestImportsReadsTheGraphForAnUntouchedFileOnlyWithLegacy(t *testing.T) {
 	}
 	req.Legacy = true
 	res, err = rs.Imports(context.Background(), req)
-	if got, want := positionsOf(res), []string{"app/orders/service.py:1:1 created=false", "app/payments/service.py:2:1 created=false"}; err != nil || !slices.Equal(got, want) {
+	if got, want := positionsOf(res), []string{"app/payments/service.py:2:1 created=false"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("legacy matches = %v, %v, want %v", got, err, want)
 	}
 }
@@ -310,7 +338,7 @@ func TestImportsSkipBreaksTheCycle(t *testing.T) {
 	if res := run(cyclesSet(t, cycleRule)); len(res.Matches) != 0 {
 		t.Errorf("with skip: [function_local] = %v, want none", positionsOf(res))
 	}
-	if res := run(cyclesSet(t, strings.Replace(cycleRule, "skip: [type_checking, function_local]\n", "", 1))); len(res.Matches) != 2 {
+	if res := run(cyclesSet(t, strings.Replace(cycleRule, "skip: [type_checking, function_local]\n", "", 1))); len(res.Matches) != 1 {
 		t.Errorf("without skip = %v, want the cycle", positionsOf(res))
 	}
 }
@@ -339,12 +367,13 @@ func TestImportsMarksTheEdgesAPathChangeCreatedAndReadsTheWholeGraph(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"app/orders/helpers.py:1:1 created=true", "app/orders/service.py:1:1 created=false", "app/payments/service.py:1:1 created=true"}
+	want := []string{"app/orders/helpers.py:1:1 created=true", "app/payments/service.py:1:1 created=true"}
 	if got := positionsOf(res); !slices.Equal(got, want) {
 		t.Errorf("matches = %v, want %v", got, want)
 	}
-	if got, want := res.Matches[2].Msg, "import cycle app/payments/service.py -> app/orders/helpers.py -> app/orders/service.py -> app/payments/service.py. "; !strings.HasPrefix(got, want) {
-		t.Errorf("message = %q, want it to start with %q", got, want)
+	msg, _ := res.Matches[1].Description()
+	if want := "import cycle app/payments/service.py -> app/orders/helpers.py -> app/orders/service.py -> app/payments/service.py. "; !strings.HasPrefix(msg, want) {
+		t.Errorf("message = %q, want it to start with %q", msg, want)
 	}
 	if want := []string{"app/orders/helpers.py", "app/orders/service.py", "app/payments/service.py"}; !slices.Equal(res.Expanded, want) {
 		t.Errorf("Expanded = %v, want %v", res.Expanded, want)
@@ -365,15 +394,41 @@ func TestImportsRescansOnlyTheOtherFilesWithACreatedCycleEdge(t *testing.T) {
 	}
 }
 
-func TestImportsAFileWithoutACreatedEdgeRetainsItsOldCycleMatches(t *testing.T) {
+func TestImportsRetainsOnlyRelevantOldCycleMatches(t *testing.T) {
 	req, rs := helperRing(t)
 	req.Paths.Before = append(req.Paths.Before, "app/orders/helpers.py") // the file existed: nothing is created
 	res, err := rs.Imports(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := positionsOf(res), []string{"app/orders/helpers.py:1:1 created=false", "app/orders/service.py:1:1 created=false", "app/payments/service.py:1:1 created=false"}; !slices.Equal(got, want) {
-		t.Errorf("matches = %v, want existing cycle matches with no created edges: %v", got, want)
+	if got, want := positionsOf(res), []string{"app/orders/helpers.py:1:1 created=false"}; !slices.Equal(got, want) {
+		t.Errorf("matches = %v, want only the touched statement: %v", got, want)
+	}
+}
+
+func TestCyclesRetainsSameLineSiblingsWithoutTheirDescriptions(t *testing.T) {
+	rs := cyclesSet(t, strings.Replace(cycleRule, "among: app/{module}/\n", "", 1))
+	files := map[string]string{
+		"a.py": "import b; import c # june: ignore[CYC01] exception\n",
+		"b.py": "import a\n",
+		"c.py": "import a # june: ignore[CYC01] exception\n",
+	}
+	res, err := rs.Imports(context.Background(), rules.ImportsRequest{
+		Root: tree(t, files), Files: []string{"c.py"}, Tree: names(files), Touched: touchedOn("c.py", 1),
+		Paths: &rules.PathChange{Before: []string{"a.py", "b.py"}, Others: []string{"a.py", "b.py"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a.py:1:1 created=false", "a.py:1:11 created=true", "c.py:1:1 created=true"}
+	if got := positionsOf(res); !slices.Equal(got, want) {
+		t.Fatalf("matches = %v, want the created matches and their same-line sibling: %v", got, want)
+	}
+	if msg, authored := res.Matches[0].Description(); msg != "" || authored != "" {
+		t.Errorf("existing sibling description = %q, %q, want no rendered description", msg, authored)
+	}
+	if msg, _ := res.Matches[1].Description(); !strings.HasPrefix(msg, "import cycle a.py -> c.py -> a.py.") {
+		t.Errorf("created match description = %q, want the new cycle", msg)
 	}
 }
 

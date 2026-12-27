@@ -219,6 +219,7 @@ type Match struct {
 	// Created is true for an imports match with an edge that the change created by adding, renaming or deleting a .py path.
 	// It counts although its line is untouched.
 	Created bool
+	cycle   *cycleMatch
 }
 
 // Scanned is what a scan of files found.

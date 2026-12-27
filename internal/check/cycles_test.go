@@ -598,6 +598,79 @@ func TestCycleGraphFromSubdirectoryHonorsRootExclusionsAndIgnores(t *testing.T) 
 	}
 }
 
+func TestCycleMissingRootsCoverGraphOutsideFindingScope(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"", "client"} {
+		for _, trigger := range []string{"import", "path"} {
+			for _, scope := range []string{"worktree", "staged", "refs", "lines"} {
+				t.Run(dir+"/"+trigger+"/"+scope, func(t *testing.T) {
+					t.Parallel()
+					entry, added, back, where := "entry.py", "new.py", "import entry\n", "src/b.py"
+					if dir != "" {
+						entry, added, back, where = "client/entry.py", "client/new.py", "import client.entry\n", "../src/b.py"
+					}
+					files := map[string]string{entry: "", "src/b.py": "import a\n", "src/a.py": back}
+					if trigger == "path" {
+						files[entry] = "import src.b\n"
+					}
+					for name, body := range cycleRules("") {
+						files[name] = body
+					}
+					env := repo(t, files)
+					list := entry + ":1\n"
+					if trigger == "import" {
+						edit(t, env, entry, "import src.b\n")
+					} else {
+						edit(t, env, added, "")
+						list = added + ":added\n"
+					}
+					req := check.Request{Paths: []string{"entry.py"}}
+					switch scope {
+					case "worktree":
+						req.Base = "main"
+					case "staged":
+						git(t, env.Dir, "add", "-A")
+						env = hook(env, nil)
+						edit(t, env, "src/b.py", "import os\n")
+					case "refs":
+						commit(t, env)
+						env = hook(env, map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"})
+						edit(t, env, "src/b.py", "import os\n")
+					case "lines":
+						req.Changed = strings.NewReader(list + "src/b.py:1\n")
+					}
+					res := runJune(t, at(env, dir), req)
+					expect(t, res, 0, where+":1:1: june/imports 1 import resolves to nothing, but would under src, which is not in roots. Fix: list src under roots in .june/config.yml, such as roots: [src]\n")
+					if got := summaryOf(res); strings.Contains(got, "; imports:") != (trigger == "import") || trigger == "import" && !strings.Contains(got, "; imports: 1 statement checked;") {
+						t.Errorf("summary = %q, want only touched statements within the finding scope counted", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCycleEmptyRootsNoticeNeedsNoInScopeStatement(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"", "client"} {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{"src/a.py": "import os\n", ".june/config.yml": "roots: [missing]\n"}
+			for name, body := range cycleRules("") {
+				files[name] = body
+			}
+			env := repo(t, files)
+			added, where := "new.py", "src/a.py"
+			if dir != "" {
+				added, where = "client/new.py", "../src/a.py"
+			}
+			edit(t, env, added, "")
+			res := runJune(t, at(env, dir), check.Request{Base: "main", Paths: []string{"new.py"}})
+			expect(t, res, 0, where+":1:1: june/imports roots names missing, which holds no file in the repository, so imports resolve to nothing under it. Fix: set roots in .june/config.yml to the directories your packages live under, such as roots: [src]\n")
+		})
+	}
+}
+
 func TestACycleFindingFingerprintNamesTheCycleAndNeverTheLine(t *testing.T) {
 	t.Parallel()
 	prints := func(orders, payments string) string {

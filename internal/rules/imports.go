@@ -148,6 +148,7 @@ type PathChange struct {
 type ImportsScan struct {
 	Expanded []string
 	Skipped  []Skipped
+	Coverage []Position
 	// Matches are the findings, one per statement and rule, in the order Scan reports matches. File is relative to Root.
 	Matches []Match
 	// Judged lists the first line of every import statement of the files that at least one rule judged.
@@ -289,43 +290,45 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 			if graph {
 				links = append(links, imports.Link{Statement: st, Targets: targets})
 			}
-			if !inScope(f) {
-				continue
-			}
 			var created []string
-			if before != nil {
-				created = createdEdges(st, targets, before, existed)
-			}
 			judged := false
-			for _, r := range rs.imports {
-				if !r.rule.Judges(st.File) || r.rule.Skips(st) {
-					continue
+			if inScope(f) {
+				if before != nil {
+					created = createdEdges(st, targets, before, existed)
 				}
-				judged = true
-				bad := r.rule.Violations(st, targets)
-				if len(bad) == 0 {
-					continue
+				for _, r := range rs.imports {
+					if !r.rule.Judges(st.File) || r.rule.Skips(st) {
+						continue
+					}
+					judged = true
+					bad := r.rule.Violations(st, targets)
+					if len(bad) == 0 {
+						continue
+					}
+					isCreated := len(r.rule.Violations(st, created)) > 0
+					meta := rs.meta[r.id]
+					out.Matches = append(out.Matches, Match{
+						File: f, Line: st.Line, Col: st.Col, Rule: r.id, Fails: r.fails, Created: isCreated,
+						Msg: importsText(r.rule, bad) + ". " + r.message, Authored: r.message + "\x00" + strings.Join(bad, "\n"),
+						Note: meta.note, URL: meta.url,
+					})
 				}
-				isCreated := len(r.rule.Violations(st, created)) > 0
-				meta := rs.meta[r.id]
-				out.Matches = append(out.Matches, Match{
-					File: f, Line: st.Line, Col: st.Col, Rule: r.id, Fails: r.fails, Created: isCreated,
-					Msg: importsText(r.rule, bad) + ". " + r.message, Authored: r.message + "\x00" + strings.Join(bad, "\n"),
-					Note: meta.note, URL: meta.url,
-				})
-			}
-			if graph {
-				graphed = append(graphed, seen{f, st, targets, created, changed[f]})
+				if graph {
+					graphed = append(graphed, seen{f, st, targets, created, changed[f]})
+				}
 			}
 			judged = judged || slices.ContainsFunc(rs.cycles, func(r cyclesRule) bool { return !r.rule.Ignored(st.File) && !r.rule.Skips(st) })
 			if !judged {
 				continue
 			}
 			at := Position{File: f, Line: st.Line}
-			if len(created) > 0 {
-				out.Created = append(out.Created, at)
+			out.Coverage = append(out.Coverage, at)
+			if inScope(f) {
+				if len(created) > 0 {
+					out.Created = append(out.Created, at)
+				}
+				out.Judged = append(out.Judged, at)
 			}
-			out.Judged = append(out.Judged, at)
 			if len(targets) == 0 {
 				if dirs := resolver.Elsewhere(st); len(dirs) > 0 {
 					out.Missed = append(out.Missed, Missed{Position: at, Dirs: dirs})
@@ -346,17 +349,31 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 		for _, r := range rs.cycles {
 			g := r.rule.Graph(links)
 			meta := rs.meta[r.id]
+			reportable := func(s seen, created bool) bool {
+				return created || s.changed && (req.Legacy || req.Touched != nil && req.Touched(s.file, s.st.Line))
+			}
+			sites := map[Position]bool{}
 			for _, s := range graphed {
-				cycles := g.Cycles(s.st, s.targets)
-				if len(cycles) == 0 {
+				if !reportable(s, len(s.created) > 0) {
 					continue
 				}
-				isCreated := len(g.Cycles(s.st, s.created)) > 0
-				out.Matches = append(out.Matches, Match{
+				if reportable(s, g.HasCycle(s.st, s.created)) && g.HasCycle(s.st, s.targets) {
+					sites[Position{File: s.file, Line: s.st.Line}] = true
+				}
+			}
+			for _, s := range graphed {
+				if !sites[Position{File: s.file, Line: s.st.Line}] || !g.HasCycle(s.st, s.targets) {
+					continue
+				}
+				isCreated := g.HasCycle(s.st, s.created)
+				m := Match{
 					File: s.file, Line: s.st.Line, Col: s.st.Col, Rule: r.id, Fails: r.fails, Created: isCreated,
-					Msg: cyclesText(cycles) + ". " + r.message, Authored: r.message + "\x00" + strings.Join(cycles, "\n"),
 					Note: meta.note, URL: meta.url,
-				})
+				}
+				if reportable(s, isCreated) {
+					m.cycle = &cycleMatch{graph: g, statement: s.st, targets: s.targets, message: r.message}
+				}
+				out.Matches = append(out.Matches, m)
 				if isCreated && !s.changed && !rescan[s.file] {
 					rescan[s.file] = true
 					out.Rescan = append(out.Rescan, s.file)
@@ -369,11 +386,27 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 			}
 		}
 	}
-	if len(out.Judged) > 0 {
+	if len(out.Coverage) > 0 {
 		out.EmptyRoots = resolver.EmptyRoots()
 	}
 	slices.SortStableFunc(out.Matches, CompareMatches)
 	return out, nil
+}
+
+type cycleMatch struct {
+	graph     *imports.Graph
+	statement imports.Statement
+	targets   []string
+	message   string
+}
+
+func (m Match) Description() (string, string) {
+	if m.cycle == nil {
+		return m.Msg, m.Authored
+	}
+	c := m.cycle
+	cycles := c.graph.Cycles(c.statement, c.targets)
+	return cyclesText(cycles) + ". " + c.message, c.message + "\x00" + strings.Join(cycles, "\n")
 }
 
 // opensGraph reports whether the change makes the cycles rules read the whole repository: a statement of the changed files

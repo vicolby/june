@@ -77,7 +77,7 @@ func change(t *testing.T, env check.Env, list string) check.Result {
 	return res
 }
 
-var summaryLine = regexp.MustCompile(`^june: \d+ errors?, \d+ warnings?, \d+ opt-outs?; checked \d+ files?, \d+ changed lines?(; \d+ files? skipped, could not be read)?(; \d+ changed \.py paths? skipped[^;]*)*(; note: [^;]*)?(; structure: \d+ (?:directory|directories) checked)?(; imports: \d+ statements? checked)?(; cycles: \d+ files? in the import graph)?(; base \S+ \([a-z. /-]+\))?(; \d+ files? excluded)?\n$`)
+var summaryLine = regexp.MustCompile(`^june: \d+ errors?, \d+ warnings?, \d+ opt-outs?; checked \d+ files?, \d+ changed lines?(; \d+ files? skipped, could not be read)?(; \d+ changed \.py paths? skipped[^;]*)*(; structure: \d+ (?:directory|directories) checked)?(; imports: \d+ statements? checked)?(; cycles: \d+ files? in the import graph)?(; note: [^;]*)?(; base \S+ \([a-z. /-]+\))?(; \d+ files? excluded)?\n$`)
 
 // skippedText is the warning june prints when a Python file is left out of the scan.
 func skippedText(file, reason string) string {

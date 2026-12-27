@@ -255,17 +255,11 @@ func (g *Graph) components() {
 // without repeats. A statement none of whose edges lies on a cycle has none. targets are the files the statement
 // resolves to; the graph need not have been built from the statement.
 func (g *Graph) Cycles(st Statement, targets []string) []string {
-	from, to := g.rule.edges(st, targets)
-	a, ok := g.id[from]
-	if !ok {
-		return nil
-	}
+	from, to := g.cycleEdges(st, targets)
+	a := g.id[from]
 	var out []string
 	for _, t := range to {
-		b, ok := g.id[t]
-		if !ok || g.comp[a] != g.comp[b] {
-			continue
-		}
+		b := g.id[t]
 		path := g.way(b, a)
 		names := make([]string, 0, len(path)+1)
 		names = append(names, g.name[a])
@@ -278,6 +272,24 @@ func (g *Graph) Cycles(st Statement, targets []string) []string {
 		}
 	}
 	return out
+}
+
+func (g *Graph) HasCycle(st Statement, targets []string) bool {
+	_, to := g.cycleEdges(st, targets)
+	return len(to) > 0
+}
+
+func (g *Graph) cycleEdges(st Statement, targets []string) (string, []string) {
+	from, to := g.rule.edges(st, targets)
+	a, ok := g.id[from]
+	if !ok {
+		return from, nil
+	}
+	to = slices.DeleteFunc(to, func(t string) bool {
+		b, ok := g.id[t]
+		return !ok || g.comp[a] != g.comp[b]
+	})
+	return from, to
 }
 
 // way is the shortest path from one node to another inside their component, both ends included, found by a breadth-first

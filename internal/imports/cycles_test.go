@@ -221,6 +221,27 @@ func TestACycleIsFoundInALargeChain(t *testing.T) {
 	}
 }
 
+func TestCycleMembershipDoesNotEnumerateReturnPaths(t *testing.T) {
+	const n = 10000
+	var links []imports.Link
+	for i := range n {
+		links = append(links, link("m"+itoa(i)+".py", "m"+itoa((i+1)%n)+".py"))
+	}
+	g := mustParseCycles(t, cycFile).Graph(links)
+	st, targets := plain("m0.py"), []string{"m1.py"}
+	allocations := testing.AllocsPerRun(1, func() {
+		if !g.HasCycle(st, targets) {
+			t.Fatal("the edge m0.py -> m1.py must lie on the ring")
+		}
+	})
+	if allocations > 32 {
+		t.Errorf("cycle membership allocated %g objects, want at most 32 regardless of the %d-node return path", allocations, n)
+	}
+	if g.HasCycle(st, []string{"absent.py"}) || g.HasCycle(st, []string{"m0.py"}) {
+		t.Error("an unresolved edge or self import must not lie on a cycle")
+	}
+}
+
 func itoa(i int) string {
 	if i == 0 {
 		return "0"

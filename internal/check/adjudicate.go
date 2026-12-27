@@ -166,7 +166,8 @@ func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 		untouched := !j.touched.has(m.File, m.Line)
 		if untouched && !m.Created {
 			if j.legacy && slices.Contains(j.files, m.File) && !legacyOptedOut[s] {
-				v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: m.Msg, Authored: m.Msg})
+				msg, _ := m.Description()
+				v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: diag.Warning, Kind: diag.Legacy, Msg: msg, Authored: msg})
 				v.counts.legacy++
 			}
 			continue
@@ -183,7 +184,8 @@ func (v *verdict) matches(j judgment, optedOut, legacyOptedOut map[site]bool) {
 		} else {
 			v.counts.warns++
 		}
-		v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: sev, Kind: diag.Finding, Msg: m.Msg, Authored: cmp.Or(m.Authored, m.Msg), Note: m.Note, URL: m.URL})
+		msg, authored := m.Description()
+		v.diags = append(v.diags, diag.Diagnostic{File: m.File, Line: m.Line, Col: m.Col, Code: m.Rule, Sev: sev, Kind: diag.Finding, Msg: msg, Authored: cmp.Or(authored, msg), Note: m.Note, URL: m.URL})
 	}
 }
 
@@ -230,6 +232,11 @@ func (v *verdict) importNotices(j judgment) {
 				first = &p
 			}
 		}
+		if first == nil && expanded[p.File] {
+			first = &p
+		}
+	}
+	for _, p := range j.imports.Coverage {
 		if first == nil && expanded[p.File] {
 			first = &p
 		}
