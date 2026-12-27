@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -122,7 +123,7 @@ func Change(ctx context.Context, env Env, req Request) (Result, error) {
 
 	root := env.Dir
 	if dir := post.Dir(); dir != "" {
-		root = dir
+		root = filepath.Join(dir, filepath.FromSlash(proj.prefix))
 	}
 	changedPython := touched.pythonFiles()
 	files, excluded := skip.filter(changedPython)
@@ -437,7 +438,7 @@ func (o output) verdict(exit int, ds []diag.Diagnostic, summary string) Result {
 		shown = make([]diag.Diagnostic, len(ds))
 		for i, d := range ds {
 			if d.File != "" && d.Path == "" {
-				d.Path = o.root + d.File
+				d.Path = path.Clean(o.root + d.File)
 			}
 			shown[i] = d
 		}

@@ -182,10 +182,10 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 	python := func(f string) bool { return filepath.Ext(f) == pythonExtension }
 	inScope := func(f string) bool { return req.InScope == nil || req.InScope(f) }
 	edgeJudged := func(f string) bool {
-		return inScope(f) && python(f) && slices.ContainsFunc(rs.imports, func(r importsRule) bool { return r.rule.Judges(req.At + f) })
+		return inScope(f) && python(f) && slices.ContainsFunc(rs.imports, func(r importsRule) bool { return r.rule.Judges(pathpkg.Join(req.At, f)) })
 	}
 	graphJudged := func(f string) bool {
-		return python(f) && slices.ContainsFunc(rs.cycles, func(r cyclesRule) bool { return !r.rule.Ignored(req.At + f) })
+		return python(f) && slices.ContainsFunc(rs.cycles, func(r cyclesRule) bool { return !r.rule.Ignored(pathpkg.Join(req.At, f)) })
 	}
 	judgedFile := func(f string) bool { return edgeJudged(f) || graphJudged(f) }
 	var files, others []string
@@ -347,10 +347,6 @@ func (rs *RuleSet) Imports(ctx context.Context, req ImportsRequest) (ImportsScan
 			g := r.rule.Graph(links)
 			meta := rs.meta[r.id]
 			for _, s := range graphed {
-				// The statements of the changed files are retained for the legacy listing; of the others only the edges the change created.
-				if !s.changed && len(s.created) == 0 {
-					continue
-				}
 				cycles := g.Cycles(s.st, s.targets)
 				if len(cycles) == 0 {
 					continue
@@ -478,7 +474,8 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 	}
 	var skipped []Skipped
 	for i, f := range files {
-		if !filepath.IsLocal(filepath.FromSlash(f)) {
+		own := pathpkg.Join(at, f)
+		if pathpkg.IsAbs(f) || !filepath.IsLocal(filepath.FromSlash(own)) {
 			return extraction{}, errors.New("a Python file is not inside the scanned tree")
 		}
 		name := filepath.Join(root, filepath.FromSlash(f))
@@ -511,7 +508,7 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 			continue
 		}
 		source = bytes.ReplaceAll(source, []byte(suppressionMarker), []byte("ast_grep_ignore"))
-		name, err = stageSource(filepath.Join(scratch, treeDir), at+f, i, source)
+		name, err = stageSource(filepath.Join(scratch, treeDir), own, i, source)
 		if err != nil {
 			return extraction{}, errScanSetup
 		}
@@ -569,7 +566,7 @@ func (rs *RuleSet) extract(ctx context.Context, root, at string, files, others [
 			}
 			parseErrors = append(parseErrors, ParseError{File: files[i], From: m.Range.Start.Line + 1, To: to})
 		case extractFromID, extractPlainID:
-			st := imports.Statement{File: at + files[i], Line: m.Range.Start.Line + 1, Col: m.Range.Start.Column + 1, From: m.RuleID == extractFromID}
+			st := imports.Statement{File: pathpkg.Join(at, files[i]), Line: m.Range.Start.Line + 1, Col: m.Range.Start.Column + 1, From: m.RuleID == extractFromID}
 			var texts []string
 			for _, n := range m.MetaVariables.Multi["NAMES"] {
 				texts = append(texts, n.Text)

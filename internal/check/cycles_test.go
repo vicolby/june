@@ -416,6 +416,188 @@ func TestAnOptOutOnTheStatementSuppressesTheCycle(t *testing.T) {
 	expect(t, res, 1, want)
 }
 
+func TestCycleOptOutCountsExistingSiblingStatements(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"", "app/orders"} {
+		for _, scope := range []string{"worktree", "staged", "refs", "lines"} {
+			t.Run(dir+"/"+scope, func(t *testing.T) {
+				t.Parallel()
+				a, b, c := "a.py", "b.py", "c.py"
+				imports := "import b; import c # june: ignore[CYC01] exception\n"
+				back := "import a\n"
+				closing := "import a # june: ignore[CYC01] exception\n"
+				file, cycle, col := "a.py", "a.py -> c.py -> a.py", 11
+				if dir != "" {
+					a, b, c = "app/orders/a.py", "app/payments/b.py", "app/payments/c.py"
+					imports = "import app.payments.b; import app.payments.c # june: ignore[CYC01] exception\n"
+					back = "from app.orders import a\n"
+					closing = "from app.orders import a # june: ignore[CYC01] exception\n"
+					cycle, col = "app/orders/a.py -> app/payments/c.py -> app/orders/a.py", 24
+				}
+				env := cycled(t, "", map[string]string{a: imports, b: back})
+				edit(t, env, c, closing)
+				var req check.Request
+				switch scope {
+				case "worktree":
+					req.Base = "main"
+				case "staged":
+					git(t, env.Dir, "add", "-A")
+					env = hook(env, nil)
+				case "refs":
+					commit(t, env)
+					env = hook(env, map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"})
+				case "lines":
+					req.Changed = strings.NewReader(c + ":added\n" + c + ":1\n")
+				}
+				res := runJune(t, at(env, dir), req)
+				if res.Exit != 1 {
+					t.Fatalf("Exit = %d, Out =\n%s\nwant the ambiguous opt-out to suppress nothing", res.Exit, res.Out)
+				}
+				var findings []diag.Diagnostic
+				for _, d := range res.Diags {
+					if d.Kind == diag.Finding {
+						findings = append(findings, d)
+					}
+				}
+				if len(findings) != 1 || findings[0].File != file || findings[0].Line != 1 || findings[0].Col != col || findings[0].Msg != "import cycle "+cycle+". "+cycleMsg {
+					t.Errorf("findings = %+v, want only the newly created cycle at %s:1:%d", findings, file, col)
+				}
+			})
+		}
+	}
+}
+
+func TestCycleFromSubdirectoryIncludesRepositoryDependencies(t *testing.T) {
+	t.Parallel()
+	env := cycled(t, "", map[string]string{
+		"app/orders/service.py":   "",
+		"app/payments/service.py": "from app.orders import service\n",
+	})
+	edit(t, env, "app/orders/service.py", "from app.payments import service\n")
+	sub := at(env, "app/orders")
+	expect(t, against(t, sub, "main"), 1, cycleLine("service.py", "app/orders/service.py -> app/payments/service.py -> app/orders/service.py"))
+}
+
+func TestCycleGraphFromSubdirectoryReadsSnapshots(t *testing.T) {
+	t.Parallel()
+	for _, nodes := range []struct{ name, among, cycle string }{
+		{"files", "", "app/orders/extra.py -> app/payments/service.py -> app/orders/extra.py"},
+		{"modules", amongModules, "app/orders -> app/payments -> app/orders"},
+	} {
+		for _, change := range []string{"import", "path"} {
+			for _, scope := range []string{"worktree", "staged", "refs", "lines"} {
+				t.Run(nodes.name+"/"+change+"/"+scope, func(t *testing.T) {
+					t.Parallel()
+					const importer = "app/orders/extra.py"
+					const dependency = "app/payments/service.py"
+					files := map[string]string{dependency: "from app.orders import extra # june: ignore[CYC01] exception\n"}
+					if change == "import" {
+						files[importer] = ""
+					}
+					env := cycled(t, nodes.among, files)
+					edit(t, env, importer, "from app.payments import service\n")
+					req := check.Request{Paths: []string{"extra.py"}}
+					switch scope {
+					case "worktree":
+						req.Base = "main"
+					case "staged":
+						git(t, env.Dir, "add", "-A")
+						env = hook(env, nil)
+						edit(t, env, dependency, "x = 1\n")
+					case "refs":
+						commit(t, env)
+						env = hook(env, map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"})
+						edit(t, env, dependency, "x = 1\n")
+					case "lines":
+						list := importer + ":1\n"
+						if change == "path" {
+							list += importer + ":added\n"
+						}
+						req.Changed = strings.NewReader(list)
+					}
+					expect(t, runJune(t, at(env, "app/orders"), req), 1, cycleLine("extra.py", nodes.cycle))
+				})
+			}
+		}
+	}
+}
+
+func TestCycleGraphFromSubdirectoryReportsExternalCoverage(t *testing.T) {
+	t.Parallel()
+	for _, source := range []struct{ name, text, code string }{
+		{"encoding", "# \xff\n", "june/encoding"},
+		{"syntax", "def f(:\n    return (1,\n", "june/parse"},
+		{"symlink", "", "june/encoding"},
+	} {
+		for _, scope := range []string{"worktree", "staged", "refs", "lines"} {
+			t.Run(source.name+"/"+scope, func(t *testing.T) {
+				t.Parallel()
+				const external = "app/payments/broken.py"
+				files := map[string]string{"app/orders/extra.py": ""}
+				if source.name != "symlink" {
+					files[external] = source.text
+				}
+				env := cycled(t, "", files)
+				if source.name == "symlink" {
+					if err := os.Symlink("service.py", filepath.Join(env.Dir, external)); err != nil {
+						t.Fatal(err)
+					}
+					commit(t, env)
+					git(t, env.Dir, "branch", "-f", "main", "HEAD")
+				}
+				edit(t, env, "app/orders/extra.py", "from app.payments import service\n")
+				req := check.Request{Format: diag.GitHub}
+				switch scope {
+				case "worktree":
+					req.Base = "main"
+				case "staged":
+					git(t, env.Dir, "add", "-A")
+					env = hook(env, nil)
+				case "refs":
+					commit(t, env)
+					env = hook(env, map[string]string{"PRE_COMMIT_FROM_REF": "main", "PRE_COMMIT_TO_REF": "HEAD"})
+				case "lines":
+					req.Changed = strings.NewReader("app/orders/extra.py:1\n")
+				}
+				if source.name != "symlink" && (scope == "staged" || scope == "refs") {
+					edit(t, env, external, "x = 1\n")
+				}
+				res := runJune(t, at(env, "app/orders"), req)
+				if res.Exit != 0 || len(res.Diags) != 1 {
+					t.Fatalf("Exit = %d, Out =\n%s\nwant one non-fatal coverage notice", res.Exit, res.Out)
+				}
+				d := res.Diags[0]
+				if d.File != "../payments/broken.py" || d.Code != source.code || d.Kind != diag.Notice || d.Sev != diag.Warning {
+					t.Errorf("diagnostic = %+v, want a %s notice for ../payments/broken.py", d, source.code)
+				}
+				if !strings.Contains(string(res.Out), "file=app/payments/broken.py,") {
+					t.Errorf("Out =\n%s\nwant the coverage annotation at the repository-root path", res.Out)
+				}
+			})
+		}
+	}
+}
+
+func TestCycleGraphFromSubdirectoryHonorsRootExclusionsAndIgnores(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"exclude", "ignores"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			env := cycled(t, "", map[string]string{"app/payments/service.py": "from app.orders import service\n"})
+			edit(t, env, "app/orders/service.py", "from app.payments import service\n")
+			if source == "exclude" {
+				edit(t, env, ".june/config.yml", "exclude: [app/payments/**]\n")
+			} else {
+				rule := cycleRules("")[".june/rules/CYC01.yml"]
+				edit(t, env, ".june/rules/CYC01.yml", strings.Replace(rule, "ignores: [tests/**, app/core/**]", "ignores: [tests/**, app/core/**, app/payments/service.py]", 1))
+				examples := "id: CYC01\nvalid:\n  - files: {a.py: \"\"}\ninvalid:\n  - files: {a.py: \"import b\", b.py: \"import a\"}\n"
+				edit(t, env, ".june/rules/rule-tests/CYC01-test.yml", examples)
+			}
+			expect(t, against(t, at(env, "app/orders"), "main"), 0, "")
+		})
+	}
+}
+
 func TestACycleFindingFingerprintNamesTheCycleAndNeverTheLine(t *testing.T) {
 	t.Parallel()
 	prints := func(orders, payments string) string {
@@ -537,7 +719,7 @@ func TestACycleRuleOnASrcLayoutNeedsRootsAndSaysSo(t *testing.T) {
 	}
 }
 
-func TestACycleRunFromASubdirectoryReadsOnlyBelowIt(t *testing.T) {
+func TestACycleRunFromASubdirectoryJudgesOnlyBelowIt(t *testing.T) {
 	t.Parallel()
 	env := cycled(t, "", map[string]string{"app/orders/service.py": "from app.payments import service\n"})
 	edit(t, env, "app/payments/service.py", "from app.orders import service\n")
@@ -547,6 +729,7 @@ func TestACycleRunFromASubdirectoryReadsOnlyBelowIt(t *testing.T) {
 	if res.Exit != 1 || !strings.Contains(string(res.Out), "payments/service.py:1:1: CYC01 import cycle app/payments/service.py -> app/orders/service.py -> app/payments/service.py.") {
 		t.Errorf("Exit = %d, Out =\n%s", res.Exit, res.Out)
 	}
+	expect(t, against(t, at(env, "app/orders"), "main"), 0, "")
 	if _, err := os.Stat(env.Dir); err != nil {
 		t.Fatal(err)
 	}

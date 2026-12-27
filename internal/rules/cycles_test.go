@@ -226,7 +226,7 @@ func TestImportsFindsTheStatementsOnACycleWithTheCycleInTheWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := positionsOf(res), []string{"app/orders/service.py:1:1 created=false"}; !slices.Equal(got, want) {
+	if got, want := positionsOf(res), []string{"app/orders/service.py:1:1 created=false", "app/payments/service.py:2:1 created=false"}; !slices.Equal(got, want) {
 		t.Errorf("matches = %v, want %v", got, want)
 	}
 	m := res.Matches[0]
@@ -272,7 +272,7 @@ func TestImportsReadsTheGraphForAnUntouchedFileOnlyWithLegacy(t *testing.T) {
 	}
 	req.Legacy = true
 	res, err = rs.Imports(context.Background(), req)
-	if got, want := positionsOf(res), []string{"app/payments/service.py:2:1 created=false"}; err != nil || !slices.Equal(got, want) {
+	if got, want := positionsOf(res), []string{"app/orders/service.py:1:1 created=false", "app/payments/service.py:2:1 created=false"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("legacy matches = %v, %v, want %v", got, err, want)
 	}
 }
@@ -310,7 +310,7 @@ func TestImportsSkipBreaksTheCycle(t *testing.T) {
 	if res := run(cyclesSet(t, cycleRule)); len(res.Matches) != 0 {
 		t.Errorf("with skip: [function_local] = %v, want none", positionsOf(res))
 	}
-	if res := run(cyclesSet(t, strings.Replace(cycleRule, "skip: [type_checking, function_local]\n", "", 1))); len(res.Matches) != 1 {
+	if res := run(cyclesSet(t, strings.Replace(cycleRule, "skip: [type_checking, function_local]\n", "", 1))); len(res.Matches) != 2 {
 		t.Errorf("without skip = %v, want the cycle", positionsOf(res))
 	}
 }
@@ -339,12 +339,11 @@ func TestImportsMarksTheEdgesAPathChangeCreatedAndReadsTheWholeGraph(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	// service.py imports payments on the same cycle but nothing changed it: an old edge, so not the change's and not reported.
-	want := []string{"app/orders/helpers.py:1:1 created=true", "app/payments/service.py:1:1 created=true"}
+	want := []string{"app/orders/helpers.py:1:1 created=true", "app/orders/service.py:1:1 created=false", "app/payments/service.py:1:1 created=true"}
 	if got := positionsOf(res); !slices.Equal(got, want) {
 		t.Errorf("matches = %v, want %v", got, want)
 	}
-	if got, want := res.Matches[1].Msg, "import cycle app/payments/service.py -> app/orders/helpers.py -> app/orders/service.py -> app/payments/service.py. "; !strings.HasPrefix(got, want) {
+	if got, want := res.Matches[2].Msg, "import cycle app/payments/service.py -> app/orders/helpers.py -> app/orders/service.py -> app/payments/service.py. "; !strings.HasPrefix(got, want) {
 		t.Errorf("message = %q, want it to start with %q", got, want)
 	}
 	if want := []string{"app/orders/helpers.py", "app/orders/service.py", "app/payments/service.py"}; !slices.Equal(res.Expanded, want) {
@@ -366,15 +365,15 @@ func TestImportsRescansOnlyTheOtherFilesWithACreatedCycleEdge(t *testing.T) {
 	}
 }
 
-func TestImportsAFileWithoutACreatedEdgeKeepsItsOldCycleSilent(t *testing.T) {
+func TestImportsAFileWithoutACreatedEdgeRetainsItsOldCycleMatches(t *testing.T) {
 	req, rs := helperRing(t)
 	req.Paths.Before = append(req.Paths.Before, "app/orders/helpers.py") // the file existed: nothing is created
 	res, err := rs.Imports(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := positionsOf(res), []string{"app/orders/helpers.py:1:1 created=false"}; !slices.Equal(got, want) {
-		t.Errorf("matches = %v, want only the statement of the changed file, retained for the legacy listing: %v", got, want)
+	if got, want := positionsOf(res), []string{"app/orders/helpers.py:1:1 created=false", "app/orders/service.py:1:1 created=false", "app/payments/service.py:1:1 created=false"}; !slices.Equal(got, want) {
+		t.Errorf("matches = %v, want existing cycle matches with no created edges: %v", got, want)
 	}
 }
 

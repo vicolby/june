@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -36,12 +37,12 @@ func judgeImports(ctx context.Context, env Env, rs *rules.RuleSet, proj project,
 		return rules.ImportsScan{}, err
 	}
 	if dir := post.Dir(); dir != "" {
-		root = dir // a staged or ref run read its importers there too
+		root = filepath.Join(dir, filepath.FromSlash(proj.prefix))
 	}
 	imported, err := rs.Imports(ctx, rules.ImportsRequest{
 		Root: root, At: proj.prefix, Files: files, Tree: tree.files, Roots: proj.importRoots(), Paths: change,
 		Touched: touched.has, Legacy: legacy, Rest: unchanged,
-		InScope: func(f string) bool { return !skip.outside(f) },
+		InScope: func(f string) bool { return isLocal(f) && !skip.outside(f) },
 	})
 	if err != nil {
 		return rules.ImportsScan{}, importsFailure(err, "reading imports")
@@ -108,7 +109,7 @@ func pathChange(tree repoTree, unchanged func() ([]string, []rules.Skipped, erro
 
 // unchangedPython lists the .py files that exist after the change and that its touched files do not name: the importers
 // an untouched line may have made part of an edge, and the files of the import graph. The caller owns the staged post-image
-// the files of a staged or ref run are written to and closes it. They are relative to the working directory, below it and
+// the files of a staged or ref run are written to and closes it. They are relative to the working directory and
 // not excluded. A refusal is a complete "<cause>. Fix: <instruction>" sentence.
 func unchangedPython(ctx context.Context, env Env, proj project, skip *excluder, tree repoTree, sc scope, touched []string, post *postImage) ([]string, []rules.Skipped, error) {
 	changed := map[string]bool{}
@@ -117,9 +118,8 @@ func unchangedPython(ctx context.Context, env Env, proj project, skip *excluder,
 	}
 	var others []string
 	for _, p := range tree.files {
-		rel, ok := strings.CutPrefix(p, proj.prefix)
-		rel = strings.TrimSuffix(rel, "/")
-		if ok && path.Ext(rel) == ".py" && !changed[rel] && !skip.matched(rel) {
+		rel := strings.TrimSuffix(skip.fromRoot(p), "/")
+		if path.Ext(rel) == ".py" && !changed[rel] && !skip.matched(rel) {
 			others = append(others, rel)
 		}
 	}
@@ -142,7 +142,7 @@ func stageImporters(ctx context.Context, env Env, rng gitRange, prefix string, f
 		batch := files[start:min(start+blobsPerRead, len(files))]
 		var shas []string
 		for _, f := range batch {
-			if blob, ok := listing[prefix+f]; ok && strings.HasPrefix(blob.mode, "100") {
+			if blob, ok := listing[path.Join(prefix, f)]; ok && strings.HasPrefix(blob.mode, "100") {
 				shas = append(shas, blob.sha)
 			}
 		}
@@ -151,7 +151,7 @@ func stageImporters(ctx context.Context, env Env, rng gitRange, prefix string, f
 			return nil, nil, refusef("git could not read the files that import (%v). Fix: run git status to see why", err)
 		}
 		for _, f := range batch {
-			blob, ok := listing[prefix+f]
+			blob, ok := listing[path.Join(prefix, f)]
 			content, read := contents[blob.sha]
 			if !ok || !strings.HasPrefix(blob.mode, "100") || !read {
 				reason := "its Git blob cannot be read"
@@ -163,7 +163,7 @@ func stageImporters(ctx context.Context, env Env, rng gitRange, prefix string, f
 				skipped = append(skipped, rules.Skipped{File: f, Reason: reason, Fix: "restore a readable regular file in the index or selected ref"})
 				continue
 			}
-			if err := post.write(f, content); err != nil {
+			if err := post.write(path.Join(prefix, f), content); err != nil {
 				return nil, nil, refusef("a temporary copy of %q cannot be created. Fix: check temporary directory permissions and run june again", f)
 			}
 			staged = append(staged, f)
